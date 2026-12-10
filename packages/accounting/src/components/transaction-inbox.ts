@@ -29,9 +29,6 @@ export type QueueLayout = "paired" | "lines";
 
 const RULES_WATCH_MS = 3000;
 
-/** The gateway or Core refused this session the action outright; retrying cannot change that. */
-const isDenied = (err: unknown): boolean => err instanceof PaprelApiError && err.status === 403;
-const RULES_WATCH_TICKS = 40;
 type QueueFilter = "all" | MatchStatus;
 
 const FILTER_KEYS: Record<QueueFilter, EmbedUiKey> = {
@@ -179,8 +176,8 @@ export class PaprelTransactionInbox extends LitElement {
     super.connectedCallback();
     this.searchDraft = this.search;
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    // Detaching stops the rule watch; a held queue must resume it or Reconcile stays held for good.
-    if (this.rulesStale) this.watchRules();
+    // Detaching stops following a run; pick it up again so the rows refresh when it ends.
+    if (this.rulesPending > 0) this.scheduleRuleCheck(0);
     await this.load();
   }
 
@@ -224,9 +221,6 @@ export class PaprelTransactionInbox extends LitElement {
 
   /** Each list request's number; only the latest may update the view. */
   private loadSeq = 0;
-  /** Set when a rule run ends: rows from a request numbered at or above it release the Reconcile hold. */
-  private freshFromSeq = 0;
-  private lastRunAt: string | null | undefined;
 
   private async load(): Promise<void> {
     const seq = ++this.loadSeq;
@@ -256,19 +250,11 @@ export class PaprelTransactionInbox extends LitElement {
       if (this.inbox === "uncategorized") void this.loadRulesStatus();
       this.done = {};
       this.totalRecords = result.totalRecords ?? result.transactions.length;
-      if (this.rulesStale && !this.applyInFlight && this.freshFromSeq && seq >= this.freshFromSeq) {
-        this.rulesStale = false;
-        this.freshFromSeq = 0;
-        if (this.lastRunAt) this.showLastRun(this.lastRunAt);
-        else this.rulesNote = "";
-      }
     } catch (err) {
       if (seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : "Failed to load transactions";
       this.rows = [];
       this.totalRecords = 0;
-      // Held with no watch running: offer Check again rather than a queue that never unlocks.
-      if (this.rulesStale && !this.rulesWatch) this.rulesWatchTimedOut = true;
     } finally {
       if (seq === this.loadSeq) this.loading = false;
     }
@@ -318,7 +304,7 @@ export class PaprelTransactionInbox extends LitElement {
 
   private async reconcilePair(event: CustomEvent<{ row: BankingTransaction; proposal: PairProposal }>): Promise<void> {
     const { row, proposal } = event.detail;
-    if (this.busyId || this.rulesStale) return;
+    if (this.busyId) return;
     this.busyId = row.id;
     this.actionError = "";
     try {
@@ -418,112 +404,82 @@ export class PaprelTransactionInbox extends LitElement {
   private async loadRulesStatus(): Promise<void> {
     if (this.rulesStatusLoaded) return;
     this.rulesStatusLoaded = true;
-    try {
-      const status = await getEmbedClient().bankRules.status();
-      if (status.pending > 0) this.watchRules();
-      else this.showLastRun(status.last_run_at);
-    } catch {
-      // The note is a hint; the queue works without it.
-    }
+    await this.checkRuleRun();
   }
 
   private showLastRun(lastRunAt: string | null | undefined): void {
-    if (!lastRunAt) return;
+    if (!lastRunAt) {
+      this.rulesNote = "";
+      return;
+    }
     const i18n = getEmbedI18n();
     const at = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(lastRunAt));
     this.rulesNote = i18n.t("rulesLastRun", { at });
   }
 
   private rulesWatch?: ReturnType<typeof setTimeout>;
+  @state() private rulesPending = 0;
+  @state() private rulesNextApplyAt: string | null = null;
+  @state() private rulesError = "";
 
   private stopRulesWatch(): void {
     if (this.rulesWatch) clearTimeout(this.rulesWatch);
     this.rulesWatch = undefined;
   }
 
-  /**
-   * True from Apply until rows loaded after the run ended: a run can change a line's stored target,
-   * and reconcile-suggested accepts what is stored, not what the row on screen shows.
-   */
-  @state() private rulesStale = false;
-  @state() private rulesWatchTimedOut = false;
-  @state() private rulesError = "";
-  /** An Apply request not yet answered: Core may accept it at any moment, so nothing may release the hold. */
-  private applyInFlight = false;
-
-  // Watch the run and reload once it has ended. After about two minutes Reconcile stays paused
-  // until a check finds the run finished and the queue reloads.
-  private watchRules(ticks = 0): void {
+  private scheduleRuleCheck(ms: number): void {
     this.stopRulesWatch();
-    this.rulesStale = true;
-    this.freshFromSeq = 0;
-    this.rulesWatchTimedOut = ticks >= RULES_WATCH_TICKS;
-    const i18n = getEmbedI18n();
-    if (this.rulesWatchTimedOut) {
-      this.rulesNote = i18n.t("rulesTimedOut");
-      return;
-    }
-    this.rulesNote = i18n.t("rulesRunning");
-    this.rulesWatch = setTimeout(async () => {
-      this.rulesWatch = undefined;
-      try {
-        const status = await getEmbedClient().bankRules.status();
-        if (!this.isConnected) return;
-        // An unanswered Apply may still start a run that a zero count here cannot see.
-        if (status.pending > 0 || this.applyInFlight) {
-          this.watchRules(ticks + 1);
-          return;
-        }
-        // Any request issued from here on reads post-run rows; the first to land releases the hold.
-        this.lastRunAt = status.last_run_at;
-        this.freshFromSeq = this.loadSeq + 1;
-        await this.load();
-        if (this.isConnected && this.rulesStale && this.error) this.watchRules(ticks + 1);
-      } catch (err) {
-        if (!this.isConnected) return;
-        if (isDenied(err)) await this.releaseAfterReload();
-        else this.watchRules(ticks + 1);
-      }
-    }, RULES_WATCH_MS);
+    this.rulesWatch = setTimeout(() => void this.checkRuleRun(), ms);
   }
 
-  /** No run can be pending (or none can be observed): rows from a new request release the hold. */
-  private async releaseAfterReload(): Promise<void> {
-    this.stopRulesWatch();
-    this.rulesWatchTimedOut = false;
-    this.rulesNote = "";
-    this.lastRunAt = undefined;
-    this.freshFromSeq = this.loadSeq + 1;
-    await this.load();
+  private applyOnCooldown(): boolean {
+    return Boolean(this.rulesNextApplyAt && new Date(this.rulesNextApplyAt) > new Date());
+  }
+
+  // As in the web app: follow a run while it is pending, then re-read the rows, since a run only
+  // changes suggestions.
+  private async checkRuleRun(): Promise<void> {
+    let status: { pending: number; last_run_at?: string | null; next_apply_at?: string | null };
+    try {
+      status = await getEmbedClient().bankRules.status();
+    } catch {
+      // A failed check is not a finished run: keep following it.
+      if (this.isConnected && this.rulesPending > 0) this.scheduleRuleCheck(5000);
+      return;
+    }
+    if (!this.isConnected) return;
+    const wasRunning = this.rulesPending > 0;
+    this.rulesPending = status.pending || 0;
+    this.rulesNextApplyAt = status.next_apply_at ?? null;
+    if (this.rulesPending > 0) {
+      this.rulesNote = getEmbedI18n().t("rulesRunning");
+      this.scheduleRuleCheck(RULES_WATCH_MS);
+      return;
+    }
+    this.showLastRun(status.last_run_at);
+    if (wasRunning) await this.load();
   }
 
   private async applyRules(): Promise<void> {
-    if (this.rulesStale) return;
+    if (this.rulesPending > 0 || this.applyOnCooldown()) return;
     const i18n = getEmbedI18n();
     this.rulesError = "";
-    this.rulesStale = true;
-    this.applyInFlight = true;
-    let denied = false;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
+      this.rulesPending = Math.max(this.rulesPending, 1);
+      this.rulesNote = i18n.t("rulesRunning");
+      this.scheduleRuleCheck(RULES_WATCH_MS);
     } catch (err) {
       const code = this.errorCode(err);
-      denied = isDenied(err);
-      if (denied) this.rulesError = i18n.t("rulesNoPermission");
-      else if (code === "BANK_RULE_RUN_COOLDOWN") this.rulesError = i18n.t("rulesCooldown");
-      else if (code !== "BANK_RULE_RUN_IN_PROGRESS") this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
-    } finally {
-      this.applyInFlight = false;
+      if (code === "BANK_RULE_RUN_IN_PROGRESS") {
+        this.rulesPending = Math.max(this.rulesPending, 1);
+        this.scheduleRuleCheck(RULES_WATCH_MS);
+      } else if (err instanceof PaprelApiError && err.status === 403) this.rulesError = i18n.t("rulesNoPermission");
+      else if (code === "BANK_RULE_RUN_COOLDOWN") {
+        this.rulesError = i18n.t("rulesCooldown");
+        void this.checkRuleRun();
+      } else this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
     }
-    if (!this.isConnected) return; // connectedCallback resumes the watch
-    // A refusal started nothing, and the status check would be refused too: a reload is enough.
-    if (denied) {
-      await this.releaseAfterReload();
-      return;
-    }
-    // Otherwise a run may have changed the rows (an earlier one, or this one behind a lost
-    // response): Reconcile waits for a status check and a reload.
-    this.watchRules();
   }
 
   private clearPeriod(): void {
@@ -562,10 +518,7 @@ export class PaprelTransactionInbox extends LitElement {
         ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
         ${this.rulesError ? html`<span class="rules-note" role="alert">${this.rulesError}</span>` : null}
-        ${this.rulesStale && this.rulesWatchTimedOut
-          ? html`<button type="button" class="link" @click=${() => this.watchRules()}>${getEmbedI18n().t("rulesCheckAgain")}</button>`
-          : null}
-        <button type="button" class="secondary" ?disabled=${this.rulesStale} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
+        <button type="button" class="secondary" ?disabled=${this.rulesPending > 0 || this.applyOnCooldown()} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
           <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>
           <button type="button" aria-pressed=${this.layout === "lines" ? "true" : "false"} @click=${() => this.setLayout("lines")}>${i18n.t("layoutLines")}</button>
@@ -696,7 +649,6 @@ export class PaprelTransactionInbox extends LitElement {
               .currency=${this.currency}
               .done=${this.done}
               busy-id=${this.busyId}
-              ?hold=${this.rulesStale}
               @pair-reconcile=${this.reconcilePair}
               @pair-review=${this.openMatching}
               @pair-find=${this.openMatching}

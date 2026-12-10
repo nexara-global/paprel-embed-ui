@@ -46,11 +46,10 @@ let calls: Call[] = [];
 let summaries: Record<string, Summary> = {};
 let transactions: unknown[] = [];
 let rulesPending = 0;
+let nextApplyAt: string | null = null;
 let applyError: string | null = null;
 let releaseHeldList: (() => void) | null = null;
 let holdNextList = false;
-let holdApply = false;
-let releaseApply: (() => void) | null = null;
 let rulesDenied = false;
 const gates = new Map<string, () => void>();
 
@@ -68,10 +67,9 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   }
   if (rulesDenied && url.pathname.includes("/bank-rules/")) return new Response("", { status: 403 });
   if (url.pathname.endsWith("/bank-rules/status")) {
-    return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null } }), { status: 200 });
+    return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null, next_apply_at: nextApplyAt } }), { status: 200 });
   }
   if (url.pathname.endsWith("/bank-rules/apply")) {
-    if (holdApply) await new Promise<void>((resolve) => (releaseApply = resolve));
     if (applyError) return new Response(JSON.stringify({ error: { message: applyError } }), { status: 409 });
     return new Response(JSON.stringify({ data: {} }), { status: 200 });
   }
@@ -115,11 +113,10 @@ beforeEach(() => {
   summaries = {};
   transactions = [];
   rulesPending = 0;
+  nextApplyAt = null;
   applyError = null;
   holdNextList = false;
   releaseHeldList = null;
-  holdApply = false;
-  releaseApply = null;
   rulesDenied = false;
   document.body.replaceChildren();
 });
@@ -244,108 +241,76 @@ describe("transaction inbox", () => {
     assert.equal(selected, false, "a host that handles resource-open owns navigation");
   });
 
-  it("holds Reconcile from Apply rules until rows reload after the run", async () => {
-    transactions = [readyRow("b1")];
-    const { el, go, apply, pairs } = await mountQueue();
-    assert.equal(go().disabled, false, "Reconcile starts enabled");
-
+  it("follows a rule run and re-reads the rows when it ends", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, apply, pairs } = await mountQueue();
     rulesPending = 1;
     apply().click();
     await settle();
-    assert.equal(apply().disabled, true, "a second Apply waits for the refresh");
-    await pairs().updateComplete;
-    assert.equal(go().disabled, true, "Reconcile is held while the run is pending");
-    pairs().dispatchEvent(new CustomEvent("pair-reconcile", { detail: { row: transactions[0], proposal: {} } }));
-    await settle();
-    assert.equal(calls.some((c) => c.url.pathname.endsWith("reconcile-suggested")), false, "the handler refuses too");
+    assert.equal(apply().disabled, true, "Apply waits while a run is pending");
 
+    transactions = [readyRow("INV-B")];
     rulesPending = 0;
     await afterWatchTick();
     await pairs().updateComplete;
-    assert.equal(go().disabled, false, "Reconcile returns once fresh rows are loaded");
-    void el;
+    assert.equal(rowsOf(el)[0], "INV-B", "the rows are re-read once the run ends");
+    assert.equal(apply().disabled, false);
   });
 
-  it("keeps the hold when Apply answers with an error", async () => {
+  it("shows the cooldown and keeps Apply off until it ends", async () => {
     transactions = [readyRow("INV-A")];
-    const { el, go, apply, pairs } = await mountQueue();
+    const { el, apply } = await mountQueue();
     applyError = "BANK_RULE_RUN_COOLDOWN";
-    transactions = [readyRow("INV-B")]; // an earlier run changed the target
+    nextApplyAt = new Date(Date.now() + 600_000).toISOString();
     apply().click();
     await settle();
-    await pairs().updateComplete;
-    assert.equal(go().disabled, true, "an error is not proof the rows are current");
+    await el.updateComplete;
     assert.equal(el.shadowRoot!.textContent?.includes("ran a few minutes ago"), true);
-    await afterWatchTick();
-    await pairs().updateComplete;
-    assert.equal(rowsOf(el)[0], "INV-B");
-    assert.equal(go().disabled, false);
+    assert.equal(apply().disabled, true);
   });
 
-  it("drops a list response that predates the rule refresh", async () => {
+  it("drops a list response that predates a newer one", async () => {
     transactions = [readyRow("INV-A")];
-    const { el, go, apply, pairs } = await mountQueue();
+    const { el, apply } = await mountQueue();
     holdNextList = true;
     void (el as unknown as { refresh(): Promise<void> }).refresh(); // reads INV-A, answers late
     await settle();
+    rulesPending = 1;
     apply().click();
     await settle();
     transactions = [readyRow("INV-B")];
+    rulesPending = 0;
     await afterWatchTick();
     assert.equal(rowsOf(el)[0], "INV-B");
     releaseHeldList?.();
     await settle();
-    await pairs().updateComplete;
     assert.equal(rowsOf(el)[0], "INV-B", "the late INV-A answer is dropped");
-    assert.equal(go().disabled, false);
   });
 
-  it("resumes the rule check when the inbox is reattached", async () => {
+  it("picks the run up again when the inbox is reattached", async () => {
     transactions = [readyRow("INV-A")];
-    const { el, go, apply, pairs } = await mountQueue();
+    const { el, apply } = await mountQueue();
     rulesPending = 1;
     apply().click();
     await settle();
     el.remove();
+    transactions = [readyRow("INV-B")];
     rulesPending = 0;
     document.body.append(el);
     await afterWatchTick();
-    await pairs().updateComplete;
-    assert.equal(go().disabled, false);
-  });
-
-  it("keeps the hold through an Apply still in flight when reattached", async () => {
-    transactions = [readyRow("INV-A")];
-    const { el, go, apply, pairs } = await mountQueue();
-    holdApply = true;
-    apply().click();
-    await settle();
-    el.remove();
-    document.body.append(el);
-    await afterWatchTick(); // the resumed check sees nothing pending and reloads INV-A
-    await pairs().updateComplete;
-    assert.equal(go().disabled, true, "Core may still accept the unanswered Apply");
-
-    transactions = [readyRow("INV-B")];
-    releaseApply?.();
-    await settle();
-    await afterWatchTick();
-    await pairs().updateComplete;
     assert.equal(rowsOf(el)[0], "INV-B");
-    assert.equal(go().disabled, false);
+    assert.equal(apply().disabled, false);
   });
 
-  it("restores Reconcile after a reload when Apply is refused", async () => {
+  it("says so when the session may not apply rules", async () => {
     transactions = [readyRow("INV-A")];
-    const { el, go, apply, pairs } = await mountQueue();
+    const { el, go, apply } = await mountQueue();
     rulesDenied = true;
-    const before = calls.length;
     apply().click();
     await settle();
-    await pairs().updateComplete;
+    await el.updateComplete;
     assert.equal(el.shadowRoot!.textContent?.includes("permission to apply bank rules"), true);
-    assert.equal(go().disabled, false, "a refusal started nothing; fresh rows release the hold");
-    assert.equal(calls.slice(before).filter((c) => c.url.pathname.endsWith("/bank-rules/status")).length, 0, "no status polling");
+    assert.equal(go().disabled, false, "reconciling is a separate permission");
   });
 });
 
