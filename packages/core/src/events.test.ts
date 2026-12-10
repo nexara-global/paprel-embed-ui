@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  dispatchPaprelCreateRecordRequested,
   dispatchPaprelResourceOpen,
   dispatchPaprelOperationSuccess,
   dispatchPaprelViewChange,
@@ -61,5 +62,25 @@ describe("Paprel host events", () => {
       message: "Account saved successfully.",
       resource: { type: "account", id: "account-1" },
     });
+  });
+
+  it("asks the host to create a record for a bank line", () => {
+    const target = new EventTarget();
+    let received: CustomEvent | undefined;
+    target.addEventListener(PAPREL_EVENTS.createRecordRequested, (event) => {
+      received = event as CustomEvent;
+    });
+
+    dispatchPaprelCreateRecordRequested(target, {
+      source: { component: "paprel-bank-line-pairs" },
+      recordType: "expense",
+      bankAccountId: "acc-1",
+      transaction: { id: "t1", amount: "-18.40", currency: "USD" },
+    });
+
+    assert.equal(received?.type, "paprel:create-record-requested");
+    assert.equal(received?.detail.version, 1);
+    assert.equal(received?.detail.recordType, "expense");
+    assert.equal(received?.detail.transaction.id, "t1");
   });
 });

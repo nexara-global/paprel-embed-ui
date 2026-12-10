@@ -2,7 +2,14 @@ import type { HttpClient } from "@paprel/embed-core";
 import type {
   BankingTransaction,
   ConfirmMatchPayload,
+  DirectionCounts,
   ExcludeTransactionsPayload,
+  ImportTransactionsPayload,
+  ImportTransactionsResult,
+  MatchStatusCounts,
+  ReconcilePayload,
+  ReconcileResult,
+  ReconcileSuggestedResult,
   ListTransactionsParams,
   RestoreTransactionsPayload,
   TransactionDetail,
@@ -54,6 +61,8 @@ export function normalizeTransactionListResponse(data: unknown): TransactionList
     pageNumber: Number(obj.page_number ?? obj.pageNumber ?? 1),
     pageSize: Number(obj.page_size ?? obj.pageSize ?? 0),
     policyId: obj.policy_id != null ? String(obj.policy_id) : undefined,
+    matchCounts: obj.match_counts ? (obj.match_counts as MatchStatusCounts) : undefined,
+    directionCounts: obj.direction_counts ? (obj.direction_counts as DirectionCounts) : undefined,
   };
 }
 
@@ -66,7 +75,12 @@ export function createTransactionsResource(http: HttpClient) {
           date_range: params.dateRange,
           currency: params.currency,
           description: params.description,
-          match_policy_id: params.matchPolicyId,
+          status: params.status,
+          match_status: params.matchStatus,
+          direction: params.direction,
+          match_counts: params.matchCounts,
+          ids: params.ids?.length ? params.ids.join(",") : undefined,
+          statement_reconciliation_id: params.statementReconciliationId,
           posted: params.posted,
           excluded: params.excluded,
           page: params.page,
@@ -84,6 +98,38 @@ export function createTransactionsResource(http: HttpClient) {
     async confirmMatch(payload: ConfirmMatchPayload): Promise<unknown> {
       return http.request("POST", "/v1/accounting/transactions/confirm-match", {
         body: payload,
+      });
+    },
+
+    /** Reconciles lines with existing records; all succeed or none do. */
+    async reconcile(payload: ReconcilePayload): Promise<ReconcileResult> {
+      const data = await http.request<ReconcileResult>("POST", "/v1/accounting/transactions/reconcile", {
+        body: payload,
+      });
+      return { transactions: Array.isArray(data?.transactions) ? data.transactions : [] };
+    },
+
+    /** Accepts each line's stored suggestion; every line succeeds or fails on its own. */
+    async reconcileSuggested(transactionIds: string[]): Promise<ReconcileSuggestedResult> {
+      const data = await http.request<ReconcileSuggestedResult>(
+        "POST",
+        "/v1/accounting/transactions/reconcile-suggested",
+        { body: { transaction_ids: transactionIds } },
+      );
+      return { results: Array.isArray(data?.results) ? data.results : [] };
+    },
+
+    /** Adds statement lines to a bank or card account, at most 500 per call. */
+    async import(payload: ImportTransactionsPayload): Promise<ImportTransactionsResult> {
+      return http.request<ImportTransactionsResult>("POST", "/v1/accounting/transactions/import", {
+        body: payload,
+      });
+    },
+
+    /** Undoes reconciliation of these lines (at most 50); they go back to be reconciled. */
+    async revert(transactionIds: string[]): Promise<unknown> {
+      return http.request("POST", "/v1/accounting/transactions/revert", {
+        body: { transaction_ids: transactionIds },
       });
     },
 

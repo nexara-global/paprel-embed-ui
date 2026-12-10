@@ -4,6 +4,7 @@ import {
   accountI18nKey,
   formatJournalAmount,
   type BankAccountDetail,
+  type MatchStatus,
   type TransactionInbox,
 } from "../headless.js";
 import { getEmbedClient, getEmbedI18n } from "../context.js";
@@ -87,6 +88,9 @@ export class PaprelBankAccountDetail extends LitElement {
   @state() private reconciliationMode: "list" | "create" | "detail" = "list";
   @state() private selectedReconciliationId = "";
   @state() private selectedTransactionId = "";
+  @state() private selectedCandidateId = "";
+  @state() private queueMatchStatus: "all" | MatchStatus = "all";
+  @state() private queueDateRange = "";
 
   private offLocaleChange?: () => void;
 
@@ -147,7 +151,9 @@ export class PaprelBankAccountDetail extends LitElement {
 
   private forwardTransactionSelect(event: Event): void {
     event.stopPropagation();
-    this.selectedTransactionId = String((event as CustomEvent<{ transactionId: string }>).detail.transactionId);
+    const detail = (event as CustomEvent<{ transactionId: string; candidateId?: string }>).detail;
+    this.selectedTransactionId = String(detail.transactionId);
+    this.selectedCandidateId = detail.candidateId ? String(detail.candidateId) : "";
     this.dispatchEvent(
       new CustomEvent("transaction-select", {
         detail: (event as CustomEvent).detail,
@@ -165,12 +171,35 @@ export class PaprelBankAccountDetail extends LitElement {
   private selectSection(section: "overview" | TransactionInbox | "reconciliation"): void {
     this.activeSection = section;
     this.selectedTransactionId = "";
+    this.queueMatchStatus = "all";
+    this.queueDateRange = "";
     if (section === "reconciliation") this.reconciliationMode = "list";
   }
 
   private isBankOrCreditCard(): boolean {
     const kind = String(this.account?.account_kind ?? this.account?.kind ?? "").toLowerCase();
     return kind === "bank" || kind === "cc" || kind === "credit_card" || kind === "credit card";
+  }
+
+  private openCreatedStatement(event: Event): void {
+    const id = (event as CustomEvent<{ reconciliationId?: string }>).detail.reconciliationId;
+    this.selectedReconciliationId = id ? String(id) : "";
+    this.reconciliationMode = id ? "detail" : "list";
+  }
+
+  // A statement's open lines are worked in the To reconcile queue.
+  private openQueueFromStatement(event: Event): void {
+    const { matchStatus, dateRange } = (event as CustomEvent<{ matchStatus?: MatchStatus; dateRange?: string }>).detail;
+    this.selectSection("uncategorized");
+    this.queueMatchStatus = matchStatus ?? "all";
+    this.queueDateRange = dateRange ?? "";
+  }
+
+  // A line inside a completed period links to that statement reconciliation.
+  private openStatementFromQueue(event: Event): void {
+    this.activeSection = "reconciliation";
+    this.selectedTransactionId = "";
+    this.openReconciliation(event);
   }
 
   private openReconciliation(event: Event): void {
@@ -236,18 +265,18 @@ export class PaprelBankAccountDetail extends LitElement {
         </header>
 
         ${this.isBankOrCreditCard() ? html`<nav class="account-tabs" aria-label="Bank account activity">
-          <button aria-selected=${this.activeSection === "overview"} @click=${() => this.selectSection("overview")}>Overview</button>
-          <button aria-selected=${this.activeSection === "uncategorized"} @click=${() => this.selectSection("uncategorized")}>Uncategorized <span class="tab-count">${this.account.uncategorized_count ?? 0}</span></button>
-          <button aria-selected=${this.activeSection === "categorized"} @click=${() => this.selectSection("categorized")}>Categorized</button>
-          <button aria-selected=${this.activeSection === "excluded"} @click=${() => this.selectSection("excluded")}>Excluded <span class="tab-count">${this.account.excluded_count ?? 0}</span></button>
-          <button aria-selected=${this.activeSection === "reconciliation"} @click=${() => this.selectSection("reconciliation")}>Reconciliation <span class="tab-count">${this.account.unreconciled_count ?? 0}</span></button>
+          <button aria-selected=${this.activeSection === "overview"} @click=${() => this.selectSection("overview")}>${i18n.t("tabOverview")}</button>
+          <button aria-selected=${this.activeSection === "uncategorized"} @click=${() => this.selectSection("uncategorized")}>${i18n.t("tabToReconcile")} <span class="tab-count">${this.account.uncategorized_count ?? 0}</span></button>
+          <button aria-selected=${this.activeSection === "categorized"} @click=${() => this.selectSection("categorized")}>${i18n.t("tabReconciled")}</button>
+          <button aria-selected=${this.activeSection === "excluded"} @click=${() => this.selectSection("excluded")}>${i18n.t("tabExcluded")} <span class="tab-count">${this.account.excluded_count ?? 0}</span></button>
+          <button aria-selected=${this.activeSection === "reconciliation"} @click=${() => this.selectSection("reconciliation")}>${i18n.t("tabStatements")}</button>
         </nav>` : null}
 
         ${this.activeSection === "reconciliation" && this.isBankOrCreditCard()
           ? html`<section>
-              <div class="reconciliation-head"><h3>Reconciliation history</h3>${this.reconciliationMode === "list" ? html`<button class="primary" @click=${() => this.reconciliationMode = "create"}>New reconciliation</button>` : html`<button class="secondary" @click=${() => this.reconciliationMode = "list"}>← History</button>`}</div>
-              ${this.reconciliationMode === "create" ? html`<paprel-reconciliation-form bank-account-id=${this.accountId} @reconciliation-created=${() => this.reconciliationMode = "list"}></paprel-reconciliation-form>` : null}
-              ${this.reconciliationMode === "detail" ? html`<paprel-reconciliation-detail reconciliation-id=${this.selectedReconciliationId}></paprel-reconciliation-detail>` : null}
+              <div class="reconciliation-head"><h3>${i18n.t("stmtHistory")}</h3>${this.reconciliationMode === "list" ? html`<button class="primary" @click=${() => this.reconciliationMode = "create"}>${i18n.t("stmtNew")}</button>` : html`<button class="secondary" @click=${() => this.reconciliationMode = "list"}>← ${i18n.t("stmtHistory")}</button>`}</div>
+              ${this.reconciliationMode === "create" ? html`<paprel-reconciliation-form bank-account-id=${this.accountId} .currency=${this.account.currency ?? ""} @reconciliation-created=${this.openCreatedStatement}></paprel-reconciliation-form>` : null}
+              ${this.reconciliationMode === "detail" ? html`<paprel-reconciliation-detail reconciliation-id=${this.selectedReconciliationId} .currency=${this.account.currency ?? ""} @reconciliation-open-queue=${this.openQueueFromStatement}></paprel-reconciliation-detail>` : null}
               ${this.reconciliationMode === "list" ? html`<paprel-reconciliation-list bank-account-id=${this.accountId} status="all" @reconciliation-select=${this.openReconciliation}></paprel-reconciliation-list>` : null}
             </section>`
           : this.selectedTransactionId
@@ -255,12 +284,12 @@ export class PaprelBankAccountDetail extends LitElement {
                 <div class="transaction-workbench-head"><h3>Review and match transaction</h3><button class="secondary" @click=${() => this.closeTransaction()}>← Transactions</button></div>
                 <div class="matching-layout">
                   <div class="matching-panel"><h4>Bank transaction</h4><paprel-transaction-detail transaction-id=${this.selectedTransactionId} @transaction-excluded=${() => this.closeTransaction(true)} @transaction-restored=${() => this.closeTransaction(true)}></paprel-transaction-detail></div>
-                  <div class="matching-panel"><h4>Suggested matches</h4><paprel-transaction-match-sheet transaction-id=${this.selectedTransactionId} @transaction-matched=${() => this.closeTransaction(true)}></paprel-transaction-match-sheet></div>
+                  <div class="matching-panel"><h4>Suggested matches</h4><paprel-transaction-match-sheet transaction-id=${this.selectedTransactionId} candidate-id=${this.selectedCandidateId} @transaction-matched=${() => this.closeTransaction(true)}></paprel-transaction-match-sheet></div>
                 </div>
               </section>`
             : this.activeSection === "overview"
               ? this.renderOverview()
-              : html`<paprel-transaction-inbox bank-account-id=${this.accountId} .inbox=${this.activeSection as TransactionInbox} .currency=${this.account.currency ?? ""} .showInboxTabs=${false} @transaction-select=${this.forwardTransactionSelect}></paprel-transaction-inbox>`}
+              : html`<paprel-transaction-inbox bank-account-id=${this.accountId} .inbox=${this.activeSection as TransactionInbox} .matchStatus=${this.queueMatchStatus} .dateRange=${this.queueDateRange} @queue-period-clear=${() => (this.queueDateRange = "")} .currency=${this.account.currency ?? ""} .showInboxTabs=${false} @transaction-select=${this.forwardTransactionSelect} @reconciliation-select=${this.openStatementFromQueue}></paprel-transaction-inbox>`}
       </div>
     `;
   }

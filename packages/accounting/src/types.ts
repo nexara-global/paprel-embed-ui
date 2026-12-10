@@ -272,6 +272,8 @@ export type BankAccountSummary = {
   kind?: string | null;
   is_archived?: boolean;
   uncategorized_count?: number;
+  /** Lines not yet in a completed statement reconciliation. */
+  unreconciled_count?: number;
   [key: string]: unknown;
 };
 
@@ -353,9 +355,63 @@ export type BankingTransaction = {
   is_reconciled?: boolean | null;
   is_ignored?: boolean | null;
   transaction_identifier?: string | null;
+  reference?: string | null;
+  payee?: string | null;
+  status?: BankLineStatus | null;
+  reconciled_at?: string | null;
+  statement_reconciliation_id?: string | null;
+  /** Stored suggestion from the company's bank rules or scoring. */
+  suggested_match?: SuggestedMatch | null;
+  /** Why the line waits for a person, as { code, params }. */
+  review_reasons?: SuggestionReason[] | null;
+  /** Records the line is reconciled with. */
+  records?: LinkedRecord[] | null;
   matches?: TransactionMatch[];
   [key: string]: unknown;
 };
+
+export type BankLineStatus =
+  | "unreviewed"
+  | "suggested"
+  | "partially_reconciled"
+  | "reconciled"
+  | "excluded"
+  | "removed_by_provider";
+
+export type MatchStatus = "late" | "held" | "ready" | "review" | "none";
+
+export type LineDirection = "deposit" | "withdrawal";
+
+/** Machine-readable reason; render it from `code` and `params`, not as text. */
+export type SuggestionReason = {
+  code: string;
+  params: Record<string, unknown>;
+};
+
+export type SuggestedMatch = {
+  record_type: string;
+  record_id: string;
+  amount: string;
+  number?: string | null;
+  party_name?: string | null;
+  record_amount?: string | null;
+  record_currency?: string | null;
+  rule_id?: string | null;
+  source: string;
+  reasons: SuggestionReason[];
+  /** Only a reconcilable suggestion may be accepted with `reconcileSuggested`. */
+  reconcilable?: boolean;
+};
+
+export type LinkedRecord = {
+  record_type: string;
+  record_id: string;
+  number?: string | null;
+  party_name?: string | null;
+};
+
+export type MatchStatusCounts = Record<"all" | MatchStatus, number>;
+export type DirectionCounts = Record<"all" | LineDirection, number>;
 
 export type ListTransactionsParams = {
   /** Banking account id filter. */
@@ -363,7 +419,17 @@ export type ListTransactionsParams = {
   dateRange?: string;
   currency?: string;
   description?: string;
+  /** @deprecated Ignored by the API; match policies were replaced by bank rules. */
   matchPolicyId?: string;
+  /** Line status; replaces `posted` / `excluded` when set. */
+  status?: BankLineStatus;
+  matchStatus?: MatchStatus;
+  direction?: LineDirection;
+  /** Adds `matchCounts` and `directionCounts` for the whole filtered list. */
+  matchCounts?: boolean;
+  /** Only these line ids, at most 50. */
+  ids?: string[];
+  statementReconciliationId?: string;
   /** Uncategorized inbox: false. Categorized: true. */
   posted?: boolean;
   /** Excluded inbox: true. */
@@ -424,7 +490,53 @@ export type TransactionListResult = {
   totalRecords?: number;
   pageNumber?: number;
   pageSize?: number;
+  /** @deprecated Always empty; match policies were retired. */
   policyId?: string;
+  matchCounts?: MatchStatusCounts;
+  directionCounts?: DirectionCounts;
+};
+
+export type ReconcilePayload = {
+  reconciliations: ConfirmMatchPayload[];
+};
+
+export type ReconcileResult = {
+  transactions: { transaction_id: string; status: BankLineStatus }[];
+};
+
+export type ReconcileSuggestedResult = {
+  results: { transaction_id: string; status?: BankLineStatus | null; error_code?: string | null }[];
+};
+
+export type ImportTransactionRow = {
+  /** Your own row label, echoed back per row. */
+  key: string;
+  /** `YYYY-MM-DD`. */
+  date: string;
+  description: string;
+  /** Decimal string: positive for money in, negative for money out. */
+  amount: string;
+  exchange_rate: string;
+  reference?: string;
+  payee?: string;
+};
+
+export type ImportTransactionsPayload = {
+  account_id: string;
+  currency: string;
+  /** At most 500 rows. */
+  data: ImportTransactionRow[];
+};
+
+export type ImportTransactionsResult = {
+  success: boolean;
+  message: string;
+  imported_count: number;
+  failed_count: number;
+  imported_rows: string[];
+  failed_rows: string[];
+  errors: { index: string; error: string }[];
+  possible_duplicates: string[];
 };
 
 export type TransactionEntityMapping = {
@@ -485,10 +597,13 @@ export type ListReconciliationsParams = {
 
 export type ReconciliationFormPayload = {
   account: string;
-  start_date: string;
+  /** Omit after the first completed period: Core carries it from the previous one. */
+  start_date?: string;
   end_date: string;
+  /** Omit after the first completed period: Core carries it from the previous one. */
   opening_balance?: string;
-  closing_balance: string;
+  /** Omit to use the balance the bank feed reported on the end date. */
+  closing_balance?: string;
   calculated_balance?: string;
   diff?: string;
 };
@@ -504,8 +619,121 @@ export type ReconciliationSavePayload = {
   journals?: { journal_id: string; journal_line_id: string }[];
 };
 
+export type NextStatementPeriod = {
+  start_date?: string | null;
+  opening_balance?: string | null;
+  opening_balance_source?: string | null;
+  previous_reconciliation_id?: string | null;
+};
+
+export type LineBlocker<T> = {
+  count: number;
+  total: string;
+  ids: string[];
+  /** The first of `ids`, oldest first, at most 100. */
+  items: T[];
+};
+
+export type BlockerBankLine = {
+  id: string;
+  date: string;
+  description?: string | null;
+  reference?: string | null;
+  transaction_identifier?: string | null;
+  open_amount: string;
+  status: BankLineStatus;
+  proposed?: (LinkedRecord & { rule_name?: string | null }) | null;
+};
+
+export type ReconciliationJournalLine = {
+  journal_line_id: string;
+  journal_id: string;
+  journal_anchor_id: string;
+  date: string;
+  identifier: string;
+  debit: string;
+  credit: string;
+  description?: string | null;
+  reference?: string | null;
+  root_entity_id?: string | null;
+  root_entity_type?: string | null;
+};
+
+export type LineTotal = { count: number; total: string };
+
+export type SignOffFigures = {
+  bank_lines_not_in_books: LineTotal;
+  book_balance: string;
+  book_payments_not_on_statement: LineTotal;
+  book_receipts_not_on_statement: LineTotal;
+  opening_difference: string;
+  unexplained_difference: string;
+};
+
+export type StatementPeriodLock = {
+  id: string;
+  identifier: string;
+  label: string;
+  level: string;
+  scope: string;
+  from_date: string;
+  to_date?: string | null;
+};
+
+export type StatementReconciliationSummary = {
+  reconciliation_id: string;
+  banking_account_id: string;
+  status: string;
+  currency: string;
+  start_date: string;
+  end_date: string;
+  opening_balance: string;
+  statement_balance: string;
+  ledger_balance: string;
+  reconciled_movement: string;
+  difference: string;
+  can_complete: boolean;
+  opening_balance_source?: "previous_reconciliation" | "client" | "books";
+  closing_balance_source?: "bank_feed" | "entered" | null;
+  previous_reconciliation_id?: string | null;
+  /** The bank-to-book figures as they stand, for a draft; null once completed. */
+  bank_to_books?: SignOffFigures | null;
+  sign_off?: { completed_by?: { user_id: string; name?: string | null } | null; figures?: SignOffFigures | null } | null;
+  period_lock?: StatementPeriodLock | null;
+  /** `legacy`: completed before statement sign-off; its lines stay open to matching. */
+  completion_path?: "strict" | "legacy" | null;
+  blockers: {
+    unreconciled_transactions: LineBlocker<BlockerBankLine>;
+    ledger_only_lines: LineBlocker<ReconciliationJournalLine>;
+    proposed_matches?: LineBlocker<BlockerBankLine>;
+    needs_record?: LineBlocker<BlockerBankLine>;
+  };
+  carried_forward: { count: number; total: string; ids: string[] };
+  arrived_after_sign_off: { count: number; total: string; ids: string[] };
+  [key: string]: unknown;
+};
+
+export type OutstandingBookLines = {
+  side: string;
+  count: number;
+  total: string;
+  items: ReconciliationJournalLine[];
+};
+
+export type ReconciliationCompletePayload = {
+  /** Optionally lock the period when completing. */
+  lock?: { level: string; label?: string; reason?: string; reference?: string } | null;
+};
+
 export type ReconciliationVoidPayload = {
   note?: string;
 };
 
 export type TransactionInbox = "uncategorized" | "categorized" | "excluded";
+
+/** Bank rule as the API returns it; the definition is passed through unchanged. */
+export type BankRule = {
+  id: string;
+  name: string;
+  [key: string]: unknown;
+};
