@@ -106,7 +106,8 @@ export class PaprelJournalDetail extends LitElement {
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
     this.onResize();
     window.addEventListener("resize", this.onResize);
-    if (this.journalId) await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated && this.journalId) await this.load();
   }
 
   disconnectedCallback(): void {

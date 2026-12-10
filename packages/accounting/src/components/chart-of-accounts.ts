@@ -161,7 +161,8 @@ export class PaprelChartOfAccounts extends LitElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -169,8 +170,13 @@ export class PaprelChartOfAccounts extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** The first update always loads, even when the host set none of the watched properties. */
+  private mountLoaded = false;
+
   async updated(changed: Map<string, unknown>): Promise<void> {
-    if (changed.has("tree") || changed.has("flat") || changed.has("showArchived")) await this.load();
+    const first = !this.mountLoaded;
+    this.mountLoaded = true;
+    if (first || changed.has("tree") || changed.has("flat") || changed.has("showArchived")) await this.load();
   }
 
   async refresh(): Promise<void> {

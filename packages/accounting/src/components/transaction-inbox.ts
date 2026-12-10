@@ -179,7 +179,8 @@ export class PaprelTransactionInbox extends LitElement {
     // Detaching stops following a run; pick it up again so the rows refresh when it ends.
     if (this.rulesPending > 0) this.scheduleRuleCheck(0);
     if (this.rulesNextApplyAt) this.setNextApplyAt(this.rulesNextApplyAt);
-    await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -189,8 +190,14 @@ export class PaprelTransactionInbox extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** The first update always loads, even when the host set none of the watched properties. */
+  private mountLoaded = false;
+
   async updated(changed: Map<string, unknown>): Promise<void> {
+    const first = !this.mountLoaded;
+    this.mountLoaded = true;
     if (
+      first ||
       changed.has("bankAccountId") ||
       changed.has("inbox") ||
       changed.has("page") ||

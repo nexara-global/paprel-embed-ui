@@ -55,7 +55,8 @@ export class PaprelAccountDetail extends LitElement {
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
-    if (this.accountId) await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated && this.accountId) await this.load();
   }
 
   async updated(changed: Map<string, unknown>): Promise<void> {

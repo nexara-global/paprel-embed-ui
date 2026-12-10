@@ -88,7 +88,9 @@ export class PaprelBankLinePairs extends LitElement {
         .pair { grid-template-columns: minmax(0, 1fr); }
         .l2 { flex-wrap: wrap; column-gap: 0.75rem; row-gap: 0; }
         .l2 > span { white-space: normal; }
-        .mid { order: 3; justify-content: flex-end; border-radius: 0 0 var(--paprel-radius, 10px) var(--paprel-radius, 10px); }
+        /* Stacked, the band stays between the bank line and the record, and the arrow points down to it. */
+        .mid { padding: 0.35rem; }
+        .mid .icon-btn { transform: rotate(90deg); }
       }
     `,
   ];
