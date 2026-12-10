@@ -90,6 +90,7 @@ export class PaprelBankAccountDetail extends LitElement {
   @state() private selectedTransactionId = "";
   @state() private selectedCandidateId = "";
   @state() private queueMatchStatus: "all" | MatchStatus = "all";
+  @state() private queueDateRange = "";
 
   private offLocaleChange?: () => void;
 
@@ -171,6 +172,7 @@ export class PaprelBankAccountDetail extends LitElement {
     this.activeSection = section;
     this.selectedTransactionId = "";
     this.queueMatchStatus = "all";
+    this.queueDateRange = "";
     if (section === "reconciliation") this.reconciliationMode = "list";
   }
 
@@ -187,9 +189,10 @@ export class PaprelBankAccountDetail extends LitElement {
 
   // A statement's open lines are worked in the To reconcile queue.
   private openQueueFromStatement(event: Event): void {
-    const status = (event as CustomEvent<{ matchStatus?: MatchStatus }>).detail.matchStatus;
+    const { matchStatus, dateRange } = (event as CustomEvent<{ matchStatus?: MatchStatus; dateRange?: string }>).detail;
     this.selectSection("uncategorized");
-    this.queueMatchStatus = status ?? "all";
+    this.queueMatchStatus = matchStatus ?? "all";
+    this.queueDateRange = dateRange ?? "";
   }
 
   // A line inside a completed period links to that statement reconciliation.
@@ -286,7 +289,7 @@ export class PaprelBankAccountDetail extends LitElement {
               </section>`
             : this.activeSection === "overview"
               ? this.renderOverview()
-              : html`<paprel-transaction-inbox bank-account-id=${this.accountId} .inbox=${this.activeSection as TransactionInbox} .matchStatus=${this.queueMatchStatus} .currency=${this.account.currency ?? ""} .showInboxTabs=${false} @transaction-select=${this.forwardTransactionSelect} @reconciliation-select=${this.openStatementFromQueue}></paprel-transaction-inbox>`}
+              : html`<paprel-transaction-inbox bank-account-id=${this.accountId} .inbox=${this.activeSection as TransactionInbox} .matchStatus=${this.queueMatchStatus} .dateRange=${this.queueDateRange} @queue-period-clear=${() => (this.queueDateRange = "")} .currency=${this.account.currency ?? ""} .showInboxTabs=${false} @transaction-select=${this.forwardTransactionSelect} @reconciliation-select=${this.openStatementFromQueue}></paprel-transaction-inbox>`}
       </div>
     `;
   }

@@ -11,7 +11,7 @@ import { getEmbedClient, getEmbedI18n } from "../context.js";
 import { onEmbedLocaleChange } from "../locale-listener.js";
 import type { EmbedUiKey } from "../i18n/index.js";
 import { lateLineReason, type PairProposal } from "../lib/bank-line-pair.js";
-import { signedDecimal } from "../lib/money-format.js";
+import { formatShortDate, signedDecimal } from "../lib/money-format.js";
 import { PaprelBankLinePairs, type PairDone } from "./bank-line-pairs.js";
 import sharedStyles from "@paprel/embed-ui/styles.css?inline";
 import {
@@ -141,6 +141,7 @@ export class PaprelTransactionInbox extends LitElement {
       .segmented button { border: none; border-radius: 0; background: none; padding: 0.3rem 0.8rem; font-size: 0.875rem; }
       .segmented button[aria-pressed="true"] { background: var(--paprel-color-surface-muted, #f4f4f0); font-weight: 600; }
       .rules-note { font-size: 0.8125rem; color: var(--paprel-color-muted, #5a5a54); }
+      .period-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 0.8125rem; padding: 2px 4px 2px 10px; border: 1px solid var(--paprel-color-border, #e2ded6); border-radius: 999px; }
     `,
   ];
 
@@ -155,6 +156,8 @@ export class PaprelTransactionInbox extends LitElement {
   @property({ type: String }) layout: QueueLayout = "paired";
   /** Match state filter of the paired queue. */
   @property({ type: String, attribute: "match-status" }) matchStatus: QueueFilter = "all";
+  /** `start,end` (YYYY-MM-DD): limits the queue to a statement period. */
+  @property({ type: String, attribute: "date-range" }) dateRange = "";
   @state() private matchCounts: MatchStatusCounts | null = null;
   @state() private done: Record<string, PairDone> = {};
   @state() private busyId = "";
@@ -192,7 +195,8 @@ export class PaprelTransactionInbox extends LitElement {
       changed.has("search") ||
       changed.has("currency") ||
       changed.has("layout") ||
-      changed.has("matchStatus")
+      changed.has("matchStatus") ||
+      changed.has("dateRange")
     ) {
       if (changed.has("search")) this.searchDraft = this.search;
       await this.load();
@@ -228,6 +232,7 @@ export class PaprelTransactionInbox extends LitElement {
         pageSize: this.pageSize,
         currency: this.currency || undefined,
         description: this.search.trim() || undefined,
+        dateRange: this.dateRange || undefined,
         // Counts come from Core for the whole filtered list, not this page.
         matchCounts: paired || undefined,
         matchStatus: paired && this.matchStatus !== "all" ? this.matchStatus : undefined,
@@ -259,6 +264,7 @@ export class PaprelTransactionInbox extends LitElement {
       tab: this.inbox,
       layout: this.layout,
       matchStatus: this.matchStatus,
+      dateRange: this.dateRange,
     } as const;
   }
 
@@ -333,6 +339,13 @@ export class PaprelTransactionInbox extends LitElement {
 
   private openMatching(event: CustomEvent<{ row: BankingTransaction; proposal?: PairProposal }>): void {
     const { row, proposal } = event.detail;
+    // Same contract as the Lines layout: a host that handles resource-open owns navigation.
+    const useDefault = dispatchPaprelResourceOpen(this, {
+      source: { component: this.localName },
+      resource: "transaction",
+      id: row.id,
+    });
+    if (!useDefault) return;
     this.dispatchEvent(
       new CustomEvent("transaction-select", {
         detail: {
@@ -440,6 +453,22 @@ export class PaprelTransactionInbox extends LitElement {
     }
   }
 
+  private clearPeriod(): void {
+    this.dateRange = "";
+    this.page = 1;
+    this.dispatchEvent(new CustomEvent("queue-period-clear", { bubbles: true, composed: true }));
+    this.emitViewChange("filter");
+  }
+
+  private renderPeriodChip() {
+    const i18n = getEmbedI18n();
+    const [from, to] = this.dateRange.split(",");
+    return html`<span class="period-chip">
+      ${i18n.t("queuePeriod", { from: formatShortDate(from, i18n.locale), to: formatShortDate(to, i18n.locale) })}
+      <button type="button" class="link" @click=${() => this.clearPeriod()}>${i18n.t("queueAllDates")}</button>
+    </span>`;
+  }
+
   private renderQueueBar() {
     const i18n = getEmbedI18n();
     const counts = this.matchCounts;
@@ -457,6 +486,7 @@ export class PaprelTransactionInbox extends LitElement {
           </div>`
         : html`<span></span>`}
       <div class="queue-tools">
+        ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
         <button type="button" class="secondary" @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>

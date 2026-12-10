@@ -159,8 +159,16 @@ export class PaprelReconciliationDetail extends LitElement {
     return err instanceof Error ? err.message : "ERROR";
   }
 
+  // The queue opens on this statement's dates, as the web app does.
   private openQueue(matchStatus?: string): void {
-    this.emit("reconciliation-open-queue", { reconciliationId: this.shownId(), matchStatus });
+    const s = this.summary;
+    const dateRange = s?.start_date && s?.end_date ? `${s.start_date},${s.end_date}` : undefined;
+    this.emit("reconciliation-open-queue", { reconciliationId: this.shownId(), matchStatus, dateRange });
+  }
+
+  /** Core's can_complete ignores the period lock; a hard lock must be released first. */
+  private canComplete(s: StatementReconciliationSummary): boolean {
+    return Boolean(s.can_complete) && s.period_lock?.level !== "HARD";
   }
 
   private async confirmProposed(): Promise<void> {
@@ -203,7 +211,7 @@ export class PaprelReconciliationDetail extends LitElement {
 
   private async complete(): Promise<void> {
     const statementId = this.shownId();
-    if (!statementId || this.summary?.status !== "draft" || this.acting) return;
+    if (!statementId || this.summary?.status !== "draft" || !this.canComplete(this.summary) || this.acting) return;
     const i18n = getEmbedI18n();
     this.acting = true;
     this.actionError = "";
@@ -219,7 +227,11 @@ export class PaprelReconciliationDetail extends LitElement {
       this.emit("reconciliation-finalized", { reconciliationId: statementId });
     } catch (err) {
       // Something changed since the summary was read; the reload shows what is now in the way.
-      this.actionError = i18n.t("stmtCompleteFailed", { code: this.errorCode(err) });
+      const code = this.errorCode(err);
+      this.actionError =
+        code === "ERR_GOV_SOFT_LOCK_ACTIVE"
+          ? i18n.t("stmtSoftLockRefused")
+          : i18n.t("stmtCompleteFailed", { code });
     } finally {
       this.acting = false;
     }
@@ -332,6 +344,9 @@ export class PaprelReconciliationDetail extends LitElement {
     const needsCount = needs?.count ?? (proposed ? 0 : s.blockers.unreconciled_transactions.count);
     const postings = s.blockers.ledger_only_lines;
     const proposedCount = proposed?.count ?? 0;
+    // Core lists a capped number of ids; the button confirms only those.
+    const confirmable = proposed?.ids?.length ?? 0;
+    const canComplete = this.canComplete(s);
     const reasons = this.blockedReasons(s);
     const canAct = this.showActions;
 
@@ -345,7 +360,11 @@ export class PaprelReconciliationDetail extends LitElement {
           ${proposedCount
             ? html`${this.bankRows(proposed, true)}
               ${canAct ? html`<div class="actions">
-                <button type="button" class="primary" ?disabled=${this.acting} @click=${() => this.confirmProposed()}>${i18n.t("stmtConfirmAll", { count: proposedCount })}</button>
+                ${confirmable
+                  ? html`<button type="button" class="primary" ?disabled=${this.acting} @click=${() => this.confirmProposed()}>${confirmable < proposedCount
+                      ? i18n.t("stmtConfirmSome", { count: confirmable, total: proposedCount })
+                      : i18n.t("stmtConfirmAll", { count: proposedCount })}</button>`
+                  : nothing}
                 <button type="button" class="link" @click=${() => this.openQueue("ready")}>${i18n.t("stmtReviewInQueue")}</button>
               </div>` : nothing}`
             : nothing}
@@ -364,10 +383,10 @@ export class PaprelReconciliationDetail extends LitElement {
         </li>
         <li class="step">
           <div class="step-head"><span class="step-no">${i18n.t("stmtStep", { n: 3 })}</span>
-            <span class="step-title">${s.can_complete ? i18n.t("stmtReady") : i18n.t("stmtStepComplete")}</span></div>
-          ${s.can_complete ? nothing : html`<p>${i18n.t("stmtCompleteHint")}</p>`}
+            <span class="step-title">${canComplete ? i18n.t("stmtReady") : i18n.t("stmtStepComplete")}</span></div>
+          ${canComplete || s.can_complete ? nothing : html`<p>${i18n.t("stmtCompleteHint")}</p>`}
           ${reasons.map((reason) => html`<p class="blocked">${reason}</p>`)}
-          ${canAct && s.can_complete && this.confirming !== "complete"
+          ${canAct && canComplete && this.confirming !== "complete"
             ? html`<div class="actions"><button type="button" class="primary" ?disabled=${this.acting} @click=${() => (this.confirming = "complete")}>${i18n.t("stmtComplete")}</button></div>`
             : nothing}
           ${this.confirming === "complete"
