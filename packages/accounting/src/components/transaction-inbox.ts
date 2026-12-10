@@ -28,6 +28,9 @@ const INBOX_VALUES: TransactionInbox[] = ["uncategorized", "categorized", "exclu
 export type QueueLayout = "paired" | "lines";
 
 const RULES_WATCH_MS = 3000;
+
+/** The gateway or Core refused this session the action outright; retrying cannot change that. */
+const isDenied = (err: unknown): boolean => err instanceof PaprelApiError && err.status === 403;
 const RULES_WATCH_TICKS = 40;
 type QueueFilter = "all" | MatchStatus;
 
@@ -253,7 +256,7 @@ export class PaprelTransactionInbox extends LitElement {
       if (this.inbox === "uncategorized") void this.loadRulesStatus();
       this.done = {};
       this.totalRecords = result.totalRecords ?? result.transactions.length;
-      if (this.rulesStale && this.freshFromSeq && seq >= this.freshFromSeq) {
+      if (this.rulesStale && !this.applyInFlight && this.freshFromSeq && seq >= this.freshFromSeq) {
         this.rulesStale = false;
         this.freshFromSeq = 0;
         if (this.lastRunAt) this.showLastRun(this.lastRunAt);
@@ -445,6 +448,8 @@ export class PaprelTransactionInbox extends LitElement {
   @state() private rulesStale = false;
   @state() private rulesWatchTimedOut = false;
   @state() private rulesError = "";
+  /** An Apply request not yet answered: Core may accept it at any moment, so nothing may release the hold. */
+  private applyInFlight = false;
 
   // Watch the run and reload once it has ended. After about two minutes Reconcile stays paused
   // until a check finds the run finished and the queue reloads.
@@ -464,7 +469,8 @@ export class PaprelTransactionInbox extends LitElement {
       try {
         const status = await getEmbedClient().bankRules.status();
         if (!this.isConnected) return;
-        if (status.pending > 0) {
+        // An unanswered Apply may still start a run that a zero count here cannot see.
+        if (status.pending > 0 || this.applyInFlight) {
           this.watchRules(ticks + 1);
           return;
         }
@@ -473,10 +479,22 @@ export class PaprelTransactionInbox extends LitElement {
         this.freshFromSeq = this.loadSeq + 1;
         await this.load();
         if (this.isConnected && this.rulesStale && this.error) this.watchRules(ticks + 1);
-      } catch {
-        if (this.isConnected) this.watchRules(ticks + 1);
+      } catch (err) {
+        if (!this.isConnected) return;
+        if (isDenied(err)) await this.releaseAfterReload();
+        else this.watchRules(ticks + 1);
       }
     }, RULES_WATCH_MS);
+  }
+
+  /** No run can be pending (or none can be observed): rows from a new request release the hold. */
+  private async releaseAfterReload(): Promise<void> {
+    this.stopRulesWatch();
+    this.rulesWatchTimedOut = false;
+    this.rulesNote = "";
+    this.lastRunAt = undefined;
+    this.freshFromSeq = this.loadSeq + 1;
+    await this.load();
   }
 
   private async applyRules(): Promise<void> {
@@ -484,15 +502,27 @@ export class PaprelTransactionInbox extends LitElement {
     const i18n = getEmbedI18n();
     this.rulesError = "";
     this.rulesStale = true;
+    this.applyInFlight = true;
+    let denied = false;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
     } catch (err) {
       const code = this.errorCode(err);
-      if (code === "BANK_RULE_RUN_COOLDOWN") this.rulesError = i18n.t("rulesCooldown");
+      denied = isDenied(err);
+      if (denied) this.rulesError = i18n.t("rulesNoPermission");
+      else if (code === "BANK_RULE_RUN_COOLDOWN") this.rulesError = i18n.t("rulesCooldown");
       else if (code !== "BANK_RULE_RUN_IN_PROGRESS") this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
+    } finally {
+      this.applyInFlight = false;
     }
-    // Whatever Apply answered, a run may have changed the rows (an earlier one, or this one behind a
-    // lost response): Reconcile waits for a status check and a reload.
+    if (!this.isConnected) return; // connectedCallback resumes the watch
+    // A refusal started nothing, and the status check would be refused too: a reload is enough.
+    if (denied) {
+      await this.releaseAfterReload();
+      return;
+    }
+    // Otherwise a run may have changed the rows (an earlier one, or this one behind a lost
+    // response): Reconcile waits for a status check and a reload.
     this.watchRules();
   }
 

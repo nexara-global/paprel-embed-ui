@@ -49,6 +49,9 @@ let rulesPending = 0;
 let applyError: string | null = null;
 let releaseHeldList: (() => void) | null = null;
 let holdNextList = false;
+let holdApply = false;
+let releaseApply: (() => void) | null = null;
+let rulesDenied = false;
 const gates = new Map<string, () => void>();
 
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -63,10 +66,12 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   if (url.pathname.endsWith("/reconciliations/next-period")) {
     return new Response(JSON.stringify({ data: { start_date: "2026-11-01", opening_balance: "10.125", previous_reconciliation_id: null } }), { status: 200 });
   }
+  if (rulesDenied && url.pathname.includes("/bank-rules/")) return new Response("", { status: 403 });
   if (url.pathname.endsWith("/bank-rules/status")) {
     return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null } }), { status: 200 });
   }
   if (url.pathname.endsWith("/bank-rules/apply")) {
+    if (holdApply) await new Promise<void>((resolve) => (releaseApply = resolve));
     if (applyError) return new Response(JSON.stringify({ error: { message: applyError } }), { status: 409 });
     return new Response(JSON.stringify({ data: {} }), { status: 200 });
   }
@@ -113,6 +118,9 @@ beforeEach(() => {
   applyError = null;
   holdNextList = false;
   releaseHeldList = null;
+  holdApply = false;
+  releaseApply = null;
+  rulesDenied = false;
   document.body.replaceChildren();
 });
 // The client's token-refresh timer and happy-dom both keep the process alive.
@@ -304,6 +312,40 @@ describe("transaction inbox", () => {
     await afterWatchTick();
     await pairs().updateComplete;
     assert.equal(go().disabled, false);
+  });
+
+  it("keeps the hold through an Apply still in flight when reattached", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    holdApply = true;
+    apply().click();
+    await settle();
+    el.remove();
+    document.body.append(el);
+    await afterWatchTick(); // the resumed check sees nothing pending and reloads INV-A
+    await pairs().updateComplete;
+    assert.equal(go().disabled, true, "Core may still accept the unanswered Apply");
+
+    transactions = [readyRow("INV-B")];
+    releaseApply?.();
+    await settle();
+    await afterWatchTick();
+    await pairs().updateComplete;
+    assert.equal(rowsOf(el)[0], "INV-B");
+    assert.equal(go().disabled, false);
+  });
+
+  it("restores Reconcile after a reload when Apply is refused", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    rulesDenied = true;
+    const before = calls.length;
+    apply().click();
+    await settle();
+    await pairs().updateComplete;
+    assert.equal(el.shadowRoot!.textContent?.includes("permission to apply bank rules"), true);
+    assert.equal(go().disabled, false, "a refusal started nothing; fresh rows release the hold");
+    assert.equal(calls.slice(before).filter((c) => c.url.pathname.endsWith("/bank-rules/status")).length, 0, "no status polling");
   });
 });
 
