@@ -178,6 +178,7 @@ export class PaprelTransactionInbox extends LitElement {
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
     // Detaching stops following a run; pick it up again so the rows refresh when it ends.
     if (this.rulesPending > 0) this.scheduleRuleCheck(0);
+    if (this.rulesNextApplyAt) this.setNextApplyAt(this.rulesNextApplyAt);
     await this.load();
   }
 
@@ -222,11 +223,17 @@ export class PaprelTransactionInbox extends LitElement {
   /** Each list request's number; only the latest may update the view. */
   private loadSeq = 0;
 
-  private async load(): Promise<void> {
+  /**
+   * `inPlace` re-reads the page behind the rows on screen, as the web app does after a rule run:
+   * no loading state, and rows reconciled here keep their place and their Undo.
+   */
+  private async load({ inPlace = false }: { inPlace?: boolean } = {}): Promise<void> {
     const seq = ++this.loadSeq;
-    this.loading = true;
+    if (!inPlace) {
+      this.loading = true;
+      this.actionError = "";
+    }
     this.error = "";
-    this.actionError = "";
     try {
       const { posted, excluded } = this.inboxParams();
       const paired = this.paired();
@@ -245,19 +252,31 @@ export class PaprelTransactionInbox extends LitElement {
       });
       // An older request answering late would put back rows a rule run has replaced.
       if (seq !== this.loadSeq) return;
-      this.rows = result.transactions;
+      this.rows = inPlace ? this.keepSettledRows(result.transactions) : result.transactions;
       this.matchCounts = result.matchCounts ?? null;
       if (this.inbox === "uncategorized") void this.loadRulesStatus();
-      this.done = {};
+      if (!inPlace) this.done = {};
       this.totalRecords = result.totalRecords ?? result.transactions.length;
     } catch (err) {
       if (seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : "Failed to load transactions";
-      this.rows = [];
-      this.totalRecords = 0;
+      if (!inPlace) {
+        this.rows = [];
+        this.totalRecords = 0;
+      }
     } finally {
       if (seq === this.loadSeq) this.loading = false;
     }
+  }
+
+  /** Rows reconciled on this screen no longer list as waiting; they stay where they were, with Undo. */
+  private keepSettledRows(fresh: BankingTransaction[]): BankingTransaction[] {
+    const freshById = new Map(fresh.map((row) => [row.id, row]));
+    const shown = new Set(this.rows.map((row) => row.id));
+    const merged = this.rows
+      .map((row) => (this.done[row.id] ? row : freshById.get(row.id)))
+      .filter((row): row is BankingTransaction => Boolean(row));
+    return [...merged, ...fresh.filter((row) => !shown.has(row.id))];
   }
 
   private totalPages(): number {
@@ -418,6 +437,10 @@ export class PaprelTransactionInbox extends LitElement {
   }
 
   private rulesWatch?: ReturnType<typeof setTimeout>;
+  private cooldownTimer?: ReturnType<typeof setTimeout>;
+  /** Each status request's number: an answer issued before Apply cannot describe Apply's run. */
+  private statusSeq = 0;
+  @state() private applyBusy = false;
   @state() private rulesPending = 0;
   @state() private rulesNextApplyAt: string | null = null;
   @state() private rulesError = "";
@@ -425,11 +448,30 @@ export class PaprelTransactionInbox extends LitElement {
   private stopRulesWatch(): void {
     if (this.rulesWatch) clearTimeout(this.rulesWatch);
     this.rulesWatch = undefined;
+    if (this.cooldownTimer) clearTimeout(this.cooldownTimer);
+    this.cooldownTimer = undefined;
+  }
+
+  // Nothing else renders an idle queue when the cooldown ends, so its end is scheduled.
+  private setNextApplyAt(next: string | null | undefined): void {
+    if (this.cooldownTimer) clearTimeout(this.cooldownTimer);
+    this.cooldownTimer = undefined;
+    const at = next ? new Date(next).getTime() : NaN;
+    if (!(at > Date.now())) {
+      this.rulesNextApplyAt = null;
+      if (this.rulesError === getEmbedI18n().t("rulesCooldown")) this.rulesError = "";
+      return;
+    }
+    this.rulesNextApplyAt = next!;
+    this.cooldownTimer = setTimeout(() => this.setNextApplyAt(null), at - Date.now() + 50);
   }
 
   private scheduleRuleCheck(ms: number): void {
     this.stopRulesWatch();
-    this.rulesWatch = setTimeout(() => void this.checkRuleRun(), ms);
+    this.rulesWatch = setTimeout(() => {
+      this.rulesWatch = undefined;
+      void this.checkRuleRun();
+    }, ms);
   }
 
   private applyOnCooldown(): boolean {
@@ -439,10 +481,13 @@ export class PaprelTransactionInbox extends LitElement {
   // As in the web app: follow a run while it is pending, then re-read the rows, since a run only
   // changes suggestions.
   private async checkRuleRun(): Promise<void> {
+    const seq = ++this.statusSeq;
     let status: { pending: number; last_run_at?: string | null; next_apply_at?: string | null };
     try {
       status = await getEmbedClient().bankRules.status();
+      if (seq !== this.statusSeq) return;
     } catch {
+      if (seq !== this.statusSeq) return;
       // A failed check is not a finished run: keep following it.
       if (this.isConnected && this.rulesPending > 0) this.scheduleRuleCheck(5000);
       return;
@@ -450,28 +495,31 @@ export class PaprelTransactionInbox extends LitElement {
     if (!this.isConnected) return;
     const wasRunning = this.rulesPending > 0;
     this.rulesPending = status.pending || 0;
-    this.rulesNextApplyAt = status.next_apply_at ?? null;
+    this.setNextApplyAt(status.next_apply_at);
     if (this.rulesPending > 0) {
       this.rulesNote = getEmbedI18n().t("rulesRunning");
       this.scheduleRuleCheck(RULES_WATCH_MS);
       return;
     }
     this.showLastRun(status.last_run_at);
-    if (wasRunning) await this.load();
+    if (wasRunning) await this.load({ inPlace: true });
   }
 
   private async applyRules(): Promise<void> {
-    if (this.rulesPending > 0 || this.applyOnCooldown()) return;
+    if (this.applyBusy || this.rulesPending > 0 || this.applyOnCooldown()) return;
     const i18n = getEmbedI18n();
     this.rulesError = "";
+    this.applyBusy = true;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
+      this.statusSeq += 1; // drop any status answer that was asked before this run existed
       this.rulesPending = Math.max(this.rulesPending, 1);
       this.rulesNote = i18n.t("rulesRunning");
       this.scheduleRuleCheck(RULES_WATCH_MS);
     } catch (err) {
       const code = this.errorCode(err);
       if (code === "BANK_RULE_RUN_IN_PROGRESS") {
+        this.statusSeq += 1;
         this.rulesPending = Math.max(this.rulesPending, 1);
         this.scheduleRuleCheck(RULES_WATCH_MS);
       } else if (err instanceof PaprelApiError && err.status === 403) this.rulesError = i18n.t("rulesNoPermission");
@@ -479,6 +527,8 @@ export class PaprelTransactionInbox extends LitElement {
         this.rulesError = i18n.t("rulesCooldown");
         void this.checkRuleRun();
       } else this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
+    } finally {
+      this.applyBusy = false;
     }
   }
 
@@ -518,7 +568,7 @@ export class PaprelTransactionInbox extends LitElement {
         ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
         ${this.rulesError ? html`<span class="rules-note" role="alert">${this.rulesError}</span>` : null}
-        <button type="button" class="secondary" ?disabled=${this.rulesPending > 0 || this.applyOnCooldown()} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
+        <button type="button" class="secondary" ?disabled=${this.applyBusy || this.rulesPending > 0 || this.applyOnCooldown()} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
           <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>
           <button type="button" aria-pressed=${this.layout === "lines" ? "true" : "false"} @click=${() => this.setLayout("lines")}>${i18n.t("layoutLines")}</button>

@@ -47,6 +47,8 @@ let summaries: Record<string, Summary> = {};
 let transactions: unknown[] = [];
 let rulesPending = 0;
 let nextApplyAt: string | null = null;
+let holdNextStatus = false;
+let releaseHeldStatus: (() => void) | null = null;
 let applyError: string | null = null;
 let releaseHeldList: (() => void) | null = null;
 let holdNextList = false;
@@ -67,7 +69,18 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   }
   if (rulesDenied && url.pathname.includes("/bank-rules/")) return new Response("", { status: 403 });
   if (url.pathname.endsWith("/bank-rules/status")) {
-    return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null, next_apply_at: nextApplyAt } }), { status: 200 });
+    // Read on arrival, as a server would.
+    const body = JSON.stringify({ data: { pending: rulesPending, last_run_at: null, next_apply_at: nextApplyAt } });
+    if (holdNextStatus) {
+      holdNextStatus = false;
+      await new Promise<void>((resolve) => (releaseHeldStatus = resolve));
+    }
+    return new Response(body, { status: 200 });
+  }
+  if (url.pathname.endsWith("/reconcile-suggested")) {
+    const ids = (JSON.parse(String(init?.body ?? "{}")).transaction_ids ?? []) as string[];
+    const results = ids.map((id) => ({ transaction_id: id, status: "reconciled" }));
+    return new Response(JSON.stringify({ data: { results } }), { status: 200 });
   }
   if (url.pathname.endsWith("/bank-rules/apply")) {
     if (applyError) return new Response(JSON.stringify({ error: { message: applyError } }), { status: 409 });
@@ -114,6 +127,8 @@ beforeEach(() => {
   transactions = [];
   rulesPending = 0;
   nextApplyAt = null;
+  holdNextStatus = false;
+  releaseHeldStatus = null;
   applyError = null;
   holdNextList = false;
   releaseHeldList = null;
@@ -300,6 +315,66 @@ describe("transaction inbox", () => {
     await afterWatchTick();
     assert.equal(rowsOf(el)[0], "INV-B");
     assert.equal(apply().disabled, false);
+  });
+
+  it("ignores a status answer asked for before Apply", async () => {
+    holdNextStatus = true; // the mount's idle check answers late
+    transactions = [readyRow("INV-A")];
+    const { el, apply } = await mountQueue();
+    rulesPending = 1;
+    apply().click();
+    await settle();
+    releaseHeldStatus?.(); // says pending 0, but from before the run
+    await settle();
+    transactions = [readyRow("INV-B")];
+    rulesPending = 0;
+    await afterWatchTick();
+    assert.equal(rowsOf(el)[0], "INV-B", "the finished run still gets its re-read");
+  });
+
+  it("turns Apply back on when the cooldown ends", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, apply } = await mountQueue();
+    applyError = "BANK_RULE_RUN_COOLDOWN";
+    nextApplyAt = new Date(Date.now() + 1200).toISOString();
+    apply().click();
+    await settle();
+    await el.updateComplete;
+    assert.equal(apply().disabled, true);
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    await el.updateComplete;
+    assert.equal(apply().disabled, false, "no click or reload is needed");
+    assert.equal(el.shadowRoot!.textContent?.includes("ran a few minutes ago"), false, "the cooldown note goes too");
+  });
+
+  it("keeps a reconciled row and its Undo through the post-run re-read", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    rulesPending = 1;
+    apply().click();
+    await settle();
+    go().click();
+    await settle();
+    await pairs().updateComplete;
+    const hasUndo = () => [...pairs().shadowRoot!.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Undo");
+    assert.equal(hasUndo(), true, "Undo shows after reconciling");
+
+    transactions = []; // reconciled lines no longer list as waiting
+    rulesPending = 0;
+    await afterWatchTick();
+    await pairs().updateComplete;
+    assert.equal(hasUndo(), true, "the re-read keeps the row and its Undo");
+    void el;
+  });
+
+  it("sends one Apply for a double click", async () => {
+    transactions = [readyRow("INV-A")];
+    const { apply } = await mountQueue();
+    rulesPending = 1;
+    apply().click();
+    apply().click();
+    await settle();
+    assert.equal(calls.filter((c) => c.url.pathname.endsWith("/bank-rules/apply")).length, 1);
   });
 
   it("says so when the session may not apply rules", async () => {
