@@ -269,13 +269,25 @@ export class PaprelTransactionInbox extends LitElement {
     }
   }
 
-  /** Rows reconciled on this screen no longer list as waiting; they stay where they were, with Undo. */
+  /** A row kept by an in-place re-read while its reconcile was unanswered and the list had dropped it. */
+  private keptBusyId = "";
+
+  /**
+   * Rows reconciled on this screen no longer list as waiting; they stay where they were, with Undo.
+   * So does the row whose reconcile is still awaiting its answer: the answer decides what it shows.
+   */
   private keepSettledRows(fresh: BankingTransaction[]): BankingTransaction[] {
     const freshById = new Map(fresh.map((row) => [row.id, row]));
     const shown = new Set(this.rows.map((row) => row.id));
-    const merged = this.rows
-      .map((row) => (this.done[row.id] ? row : freshById.get(row.id)))
-      .filter((row): row is BankingTransaction => Boolean(row));
+    const merged: BankingTransaction[] = [];
+    for (const row of this.rows) {
+      if (this.done[row.id]) merged.push(row);
+      else if (freshById.has(row.id)) merged.push(freshById.get(row.id)!);
+      else if (row.id === this.busyId) {
+        this.keptBusyId = row.id;
+        merged.push(row);
+      }
+    }
     return [...merged, ...fresh.filter((row) => !shown.has(row.id))];
   }
 
@@ -332,6 +344,7 @@ export class PaprelTransactionInbox extends LitElement {
       const result = results[0];
       if (!result || result.error_code) {
         this.actionError = getEmbedI18n().t("pairReconcileFailed", { code: result?.error_code ?? "ERROR" });
+        await this.settleKeptRow(row.id);
         return;
       }
       const label = PaprelBankLinePairs.recordLabel(proposal);
@@ -344,9 +357,19 @@ export class PaprelTransactionInbox extends LitElement {
       });
     } catch (err) {
       this.actionError = this.errorText(err);
+      await this.settleKeptRow(row.id);
     } finally {
       this.busyId = "";
+      if (this.keptBusyId === row.id) this.keptBusyId = "";
     }
+  }
+
+  // A failed reconcile on a row the list had already dropped: read the page again to show its state.
+  private async settleKeptRow(id: string): Promise<void> {
+    if (this.keptBusyId !== id) return;
+    this.keptBusyId = "";
+    this.busyId = "";
+    await this.load({ inPlace: true });
   }
 
   private async undoPair(event: CustomEvent<{ row: BankingTransaction }>): Promise<void> {
@@ -443,7 +466,8 @@ export class PaprelTransactionInbox extends LitElement {
   @state() private applyBusy = false;
   @state() private rulesPending = 0;
   @state() private rulesNextApplyAt: string | null = null;
-  @state() private rulesError = "";
+  /** Kept as a message key, so it follows a locale change and the cooldown's end can clear it. */
+  @state() private rulesError: { key: EmbedUiKey; params?: Record<string, string> } | null = null;
 
   private stopRulesWatch(): void {
     if (this.rulesWatch) clearTimeout(this.rulesWatch);
@@ -459,7 +483,7 @@ export class PaprelTransactionInbox extends LitElement {
     const at = next ? new Date(next).getTime() : NaN;
     if (!(at > Date.now())) {
       this.rulesNextApplyAt = null;
-      if (this.rulesError === getEmbedI18n().t("rulesCooldown")) this.rulesError = "";
+      if (this.rulesError?.key === "rulesCooldown") this.rulesError = null;
       return;
     }
     this.rulesNextApplyAt = next!;
@@ -508,7 +532,7 @@ export class PaprelTransactionInbox extends LitElement {
   private async applyRules(): Promise<void> {
     if (this.applyBusy || this.rulesPending > 0 || this.applyOnCooldown()) return;
     const i18n = getEmbedI18n();
-    this.rulesError = "";
+    this.rulesError = null;
     this.applyBusy = true;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
@@ -522,11 +546,11 @@ export class PaprelTransactionInbox extends LitElement {
         this.statusSeq += 1;
         this.rulesPending = Math.max(this.rulesPending, 1);
         this.scheduleRuleCheck(RULES_WATCH_MS);
-      } else if (err instanceof PaprelApiError && err.status === 403) this.rulesError = i18n.t("rulesNoPermission");
+      } else if (err instanceof PaprelApiError && err.status === 403) this.rulesError = { key: "rulesNoPermission" };
       else if (code === "BANK_RULE_RUN_COOLDOWN") {
-        this.rulesError = i18n.t("rulesCooldown");
+        this.rulesError = { key: "rulesCooldown" };
         void this.checkRuleRun();
-      } else this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
+      } else this.rulesError = { key: "rulesApplyFailed", params: { code: code || "ERROR" } };
     } finally {
       this.applyBusy = false;
     }
@@ -567,7 +591,7 @@ export class PaprelTransactionInbox extends LitElement {
       <div class="queue-tools">
         ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
-        ${this.rulesError ? html`<span class="rules-note" role="alert">${this.rulesError}</span>` : null}
+        ${this.rulesError ? html`<span class="rules-note" role="alert">${i18n.t(this.rulesError.key, this.rulesError.params)}</span>` : null}
         <button type="button" class="secondary" ?disabled=${this.applyBusy || this.rulesPending > 0 || this.applyOnCooldown()} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
           <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>

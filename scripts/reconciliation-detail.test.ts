@@ -48,6 +48,9 @@ let transactions: unknown[] = [];
 let rulesPending = 0;
 let nextApplyAt: string | null = null;
 let holdNextStatus = false;
+let holdReconcile = false;
+let releaseReconcile: (() => void) | null = null;
+let reconcileError: string | null = null;
 let releaseHeldStatus: (() => void) | null = null;
 let applyError: string | null = null;
 let releaseHeldList: (() => void) | null = null;
@@ -79,7 +82,10 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   }
   if (url.pathname.endsWith("/reconcile-suggested")) {
     const ids = (JSON.parse(String(init?.body ?? "{}")).transaction_ids ?? []) as string[];
-    const results = ids.map((id) => ({ transaction_id: id, status: "reconciled" }));
+    if (holdReconcile) await new Promise<void>((resolve) => (releaseReconcile = resolve));
+    const results = ids.map((id) =>
+      reconcileError ? { transaction_id: id, error_code: reconcileError } : { transaction_id: id, status: "reconciled" },
+    );
     return new Response(JSON.stringify({ data: { results } }), { status: 200 });
   }
   if (url.pathname.endsWith("/bank-rules/apply")) {
@@ -129,6 +135,9 @@ beforeEach(() => {
   nextApplyAt = null;
   holdNextStatus = false;
   releaseHeldStatus = null;
+  holdReconcile = false;
+  releaseReconcile = null;
+  reconcileError = null;
   applyError = null;
   holdNextList = false;
   releaseHeldList = null;
@@ -365,6 +374,50 @@ describe("transaction inbox", () => {
     await pairs().updateComplete;
     assert.equal(hasUndo(), true, "the re-read keeps the row and its Undo");
     void el;
+  });
+
+  for (const outcome of ["succeeds", "fails"] as const) {
+    it(`keeps a row whose reconcile is unanswered through the re-read, then ${outcome === "succeeds" ? "shows Undo" : "re-reads it"}`, async () => {
+      transactions = [readyRow("INV-A")];
+      const { el, go, apply, pairs } = await mountQueue();
+      rulesPending = 1;
+      apply().click();
+      await settle();
+      holdReconcile = true;
+      reconcileError = outcome === "fails" ? "SUGGESTION_STALE" : null;
+      go().click();
+      await settle();
+
+      transactions = []; // the server has settled the line, so the post-run list omits it
+      rulesPending = 0;
+      await afterWatchTick();
+      assert.equal(rowsOf(el).length, 1, "the row stays while its answer is pending");
+
+      releaseReconcile?.();
+      await settle();
+      await pairs().updateComplete;
+      const hasUndo = [...pairs().shadowRoot!.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Undo");
+      if (outcome === "succeeds") assert.equal(hasUndo, true);
+      else assert.equal(rowsOf(el).length, 0, "a failed reconcile re-reads the page");
+    });
+  }
+
+  it("clears the cooldown note at expiry after a locale change", async () => {
+    const { setEmbedLocale } = await import("../packages/accounting/dist/index.js");
+    transactions = [readyRow("INV-A")];
+    const { el, apply } = await mountQueue();
+    applyError = "BANK_RULE_RUN_COOLDOWN";
+    nextApplyAt = new Date(Date.now() + 1200).toISOString();
+    apply().click();
+    await settle();
+    setEmbedLocale("es");
+    await el.updateComplete;
+    const alert = () => el.shadowRoot!.querySelector(".queue-tools [role=alert]");
+    assert.equal(Boolean(alert()), true);
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    await el.updateComplete;
+    assert.equal(Boolean(alert()), false, "expiry clears it in any locale");
+    setEmbedLocale("en");
   });
 
   it("sends one Apply for a double click", async () => {
