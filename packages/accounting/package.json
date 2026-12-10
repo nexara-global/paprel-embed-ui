@@ -1,6 +1,6 @@
 {
   "name": "@paprel/embed-accounting",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Paprel operational accounting resources and embeddable Web Components",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,7 +38,7 @@
     "provenance": true
   },
   "peerDependencies": {
-    "@paprel/embed-core": "^0.1.0-beta.0"
+    "@paprel/embed-core": "^0.1.0-beta.2"
   },
   "dependencies": {
     "@paprel/embed-ui": "^0.1.0-beta.0",
