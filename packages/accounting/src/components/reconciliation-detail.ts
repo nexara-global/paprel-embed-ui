@@ -100,6 +100,15 @@ export class PaprelReconciliationDetail extends LitElement {
     super.disconnectedCallback();
   }
 
+  willUpdate(changed: Map<string, unknown>): void {
+    // Cleared before render: a confirmation opened on one statement must never show on the next.
+    if (!changed.has("reconciliationId") || changed.get("reconciliationId") === undefined) return;
+    this.summary = null;
+    this.confirming = "";
+    this.voidNote = "";
+    this.actionError = "";
+  }
+
   updated(changed: Map<string, unknown>): void {
     if (changed.has("reconciliationId") && this.reconciliationId) void this.load();
   }
@@ -109,16 +118,27 @@ export class PaprelReconciliationDetail extends LitElement {
   }
 
   private async load(): Promise<void> {
+    const id = this.reconciliationId;
     this.loading = !this.summary;
     this.error = "";
     try {
-      this.summary = await getEmbedClient().reconciliations.summary(this.reconciliationId);
+      const summary = await getEmbedClient().reconciliations.summary(id);
+      // A slower answer for a statement no longer shown is dropped.
+      if (id !== this.reconciliationId) return;
+      this.summary = summary;
     } catch (err) {
+      if (id !== this.reconciliationId) return;
       this.error = err instanceof Error ? err.message : String(err);
       this.summary = null;
     } finally {
-      this.loading = false;
+      if (id === this.reconciliationId) this.loading = false;
     }
+  }
+
+  /** The statement on screen, or "" while another is loading: actions only ever target what is shown. */
+  private shownId(): string {
+    const id = this.summary?.reconciliation_id ?? "";
+    return id && id === this.reconciliationId ? id : "";
   }
 
   private money(value: unknown): string {
@@ -140,12 +160,13 @@ export class PaprelReconciliationDetail extends LitElement {
   }
 
   private openQueue(matchStatus?: string): void {
-    this.emit("reconciliation-open-queue", { reconciliationId: this.reconciliationId, matchStatus });
+    this.emit("reconciliation-open-queue", { reconciliationId: this.shownId(), matchStatus });
   }
 
   private async confirmProposed(): Promise<void> {
+    const statementId = this.shownId();
     const ids = this.summary?.blockers.proposed_matches?.ids ?? [];
-    if (!ids.length || this.acting) return;
+    if (!statementId || !ids.length || this.acting) return;
     const i18n = getEmbedI18n();
     this.acting = true;
     this.actionError = "";
@@ -174,58 +195,60 @@ export class PaprelReconciliationDetail extends LitElement {
         source: { component: this.localName },
         action: "transaction.reconciled",
         message: i18n.t("stmtConfirmedCount", { count: accepted }),
-        resource: { type: "reconciliation", id: this.reconciliationId },
+        resource: { type: "reconciliation", id: statementId },
       });
     }
-    await this.load();
+    if (statementId === this.reconciliationId) await this.load();
   }
 
   private async complete(): Promise<void> {
-    if (!this.summary || this.acting) return;
+    const statementId = this.shownId();
+    if (!statementId || this.summary?.status !== "draft" || this.acting) return;
     const i18n = getEmbedI18n();
     this.acting = true;
     this.actionError = "";
     try {
-      await getEmbedClient().reconciliations.complete(this.reconciliationId);
+      await getEmbedClient().reconciliations.complete(statementId);
       this.confirming = "";
       dispatchPaprelOperationSuccess(this, {
         source: { component: this.localName },
         action: "reconciliation.completed",
         message: i18n.t("stmtCompleted"),
-        resource: { type: "reconciliation", id: this.reconciliationId },
+        resource: { type: "reconciliation", id: statementId },
       });
-      this.emit("reconciliation-finalized", { reconciliationId: this.reconciliationId });
+      this.emit("reconciliation-finalized", { reconciliationId: statementId });
     } catch (err) {
       // Something changed since the summary was read; the reload shows what is now in the way.
       this.actionError = i18n.t("stmtCompleteFailed", { code: this.errorCode(err) });
     } finally {
       this.acting = false;
     }
-    await this.load();
+    if (statementId === this.reconciliationId) await this.load();
   }
 
   private async voidIt(): Promise<void> {
-    if (!this.summary || this.acting) return;
+    const statementId = this.shownId();
+    if (!statementId || this.summary?.status !== "completed" || this.acting) return;
     const i18n = getEmbedI18n();
     this.acting = true;
     this.actionError = "";
     try {
-      await getEmbedClient().reconciliations.void(this.reconciliationId, { note: this.voidNote.trim() || undefined });
+      await getEmbedClient().reconciliations.void(statementId, { note: this.voidNote.trim() || undefined });
       this.confirming = "";
       this.voidNote = "";
       dispatchPaprelOperationSuccess(this, {
         source: { component: this.localName },
         action: "reconciliation.voided",
         message: i18n.t("stmtVoided"),
-        resource: { type: "reconciliation", id: this.reconciliationId },
+        resource: { type: "reconciliation", id: statementId },
       });
-      this.emit("reconciliation-voided", { reconciliationId: this.reconciliationId });
+      this.emit("reconciliation-voided", { reconciliationId: statementId });
     } catch (err) {
       this.actionError = i18n.t("stmtVoidFailed", { code: this.errorCode(err) });
     } finally {
       this.acting = false;
     }
-    await this.load();
+    if (statementId === this.reconciliationId) await this.load();
   }
 
   private statusLabel(status: string): string {
@@ -288,7 +311,12 @@ export class PaprelReconciliationDetail extends LitElement {
   private blockedReasons(s: StatementReconciliationSummary): string[] {
     const i18n = getEmbedI18n();
     const reasons: string[] = [];
-    if (s.period_lock) reasons.push(i18n.t("stmtPeriodLocked", { label: s.period_lock.label || s.period_lock.identifier }));
+    const lock = s.period_lock;
+    if (lock) {
+      // A soft lock can be bypassed by users with that permission; only a hard one must be released.
+      const label = lock.label || lock.identifier;
+      reasons.push(i18n.t(lock.level === "HARD" ? "stmtPeriodLocked" : "stmtPeriodSoftLocked", { label }));
+    }
     if (Number(s.difference) !== 0) reasons.push(i18n.t("stmtStatementDifference", { amount: this.money(s.difference) }));
     const bridge = s.bank_to_books;
     if (bridge && Number(bridge.opening_difference) !== 0) reasons.push(i18n.t("stmtOpeningDifference", { amount: this.money(bridge.opening_difference) }));
@@ -387,7 +415,8 @@ export class PaprelReconciliationDetail extends LitElement {
     const by = s.sign_off?.completed_by?.name;
     return html`<section>
       <h3>${i18n.t("stmtSignedOff")}</h3>
-      <p class="note">${by ? i18n.t("stmtCompletedBy", { name: by }) : nothing} ${i18n.t("stmtLockedNote")}</p>
+      <p class="note">${by ? i18n.t("stmtCompletedBy", { name: by }) : nothing}
+        ${s.completion_path === "legacy" ? i18n.t("stmtLegacyCompleted") : i18n.t("stmtLockedNote")}</p>
       ${s.arrived_after_sign_off.count
         ? html`<p class="blocked">${i18n.t("stmtArrivedAfter", { count: s.arrived_after_sign_off.count, amount: this.money(s.arrived_after_sign_off.total) })}</p>`
         : nothing}

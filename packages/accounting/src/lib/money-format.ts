@@ -4,12 +4,13 @@ export function formatMoney(value: unknown, currency?: string | null, locale?: s
   if (!Number.isFinite(num)) return "";
   let text: string;
   try {
-    text = new Intl.NumberFormat(locale, {
-      style: currency ? "currency" : "decimal",
-      currency: currency || undefined,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(Math.abs(num));
+    // With a currency, Intl uses that currency's minor units (KWD 3, JPY 0); without one, two.
+    text = new Intl.NumberFormat(
+      locale,
+      currency
+        ? { style: "currency", currency }
+        : { style: "decimal", minimumFractionDigits: 2, maximumFractionDigits: 2 },
+    ).format(Math.abs(num));
   } catch {
     // An unknown currency code: show the number and the code rather than nothing.
     text = `${Math.abs(num).toFixed(2)}${currency ? ` ${currency}` : ""}`;
@@ -24,4 +25,14 @@ export function formatShortDate(value: unknown, locale?: string): string {
   const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T00:00:00Z` : raw);
   if (Number.isNaN(date.getTime())) return raw;
   return new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "2-digit", timeZone: "UTC" }).format(date);
+}
+
+/**
+ * A decimal string with the sign of the money's direction, copied digit for digit: a float round
+ * trip would drop or invent minor units (KWD has three).
+ */
+export function signedDecimal(value: unknown, moneyOut: boolean): string {
+  const raw = String(value ?? "0").trim() || "0";
+  const magnitude = raw.replace(/^[-+]/, "");
+  return moneyOut && Number(magnitude) !== 0 ? `-${magnitude}` : magnitude;
 }

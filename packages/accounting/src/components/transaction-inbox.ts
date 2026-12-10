@@ -11,6 +11,7 @@ import { getEmbedClient, getEmbedI18n } from "../context.js";
 import { onEmbedLocaleChange } from "../locale-listener.js";
 import type { EmbedUiKey } from "../i18n/index.js";
 import { lateLineReason, type PairProposal } from "../lib/bank-line-pair.js";
+import { signedDecimal } from "../lib/money-format.js";
 import { PaprelBankLinePairs, type PairDone } from "./bank-line-pairs.js";
 import sharedStyles from "@paprel/embed-ui/styles.css?inline";
 import {
@@ -25,6 +26,9 @@ import {
 const INBOX_VALUES: TransactionInbox[] = ["uncategorized", "categorized", "excluded"];
 
 export type QueueLayout = "paired" | "lines";
+
+const RULES_WATCH_MS = 3000;
+const RULES_WATCH_TICKS = 40;
 type QueueFilter = "all" | MatchStatus;
 
 const FILTER_KEYS: Record<QueueFilter, EmbedUiKey> = {
@@ -175,6 +179,7 @@ export class PaprelTransactionInbox extends LitElement {
   disconnectedCallback(): void {
     this.offLocaleChange?.();
     if (this.referenceDebounce) clearTimeout(this.referenceDebounce);
+    this.stopRulesWatch();
     super.disconnectedCallback();
   }
 
@@ -343,7 +348,6 @@ export class PaprelTransactionInbox extends LitElement {
 
   private requestCreate(event: CustomEvent<{ row: BankingTransaction; recordType: string }>): void {
     const { row, recordType } = event.detail;
-    const abs = Math.abs(Number(row.available_balance ?? row.amount ?? 0));
     dispatchPaprelCreateRecordRequested(this, {
       source: { component: this.localName },
       recordType,
@@ -351,7 +355,7 @@ export class PaprelTransactionInbox extends LitElement {
       transaction: {
         id: row.id,
         date: row.date,
-        amount: (row.transaction_type === "withdrawal" ? -abs : abs).toFixed(2),
+        amount: signedDecimal(row.available_balance ?? row.amount, row.transaction_type === "withdrawal"),
         currency: row.currency ?? (this.currency || null),
         description: row.description,
         payee: row.payee ?? null,
@@ -380,15 +384,48 @@ export class PaprelTransactionInbox extends LitElement {
     this.rulesStatusLoaded = true;
     try {
       const status = await getEmbedClient().bankRules.status();
-      const i18n = getEmbedI18n();
-      if (status.pending > 0) this.rulesNote = i18n.t("rulesRunning");
-      else if (status.last_run_at) {
-        const at = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(status.last_run_at));
-        this.rulesNote = i18n.t("rulesLastRun", { at });
-      }
+      if (status.pending > 0) this.watchRules();
+      else this.showLastRun(status.last_run_at);
     } catch {
       // The note is a hint; the queue works without it.
     }
+  }
+
+  private showLastRun(lastRunAt: string | null | undefined): void {
+    if (!lastRunAt) return;
+    const i18n = getEmbedI18n();
+    const at = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(lastRunAt));
+    this.rulesNote = i18n.t("rulesLastRun", { at });
+  }
+
+  private rulesWatch?: ReturnType<typeof setTimeout>;
+
+  private stopRulesWatch(): void {
+    if (this.rulesWatch) clearTimeout(this.rulesWatch);
+    this.rulesWatch = undefined;
+  }
+
+  // Rules run in the background, so the proposals on screen go stale until the run ends: watch
+  // the run and reload once it has. Gives up after about two minutes; the note stays "running".
+  private watchRules(ticks = 0): void {
+    this.stopRulesWatch();
+    this.rulesNote = getEmbedI18n().t("rulesRunning");
+    if (ticks >= RULES_WATCH_TICKS) return;
+    this.rulesWatch = setTimeout(async () => {
+      this.rulesWatch = undefined;
+      try {
+        const status = await getEmbedClient().bankRules.status();
+        if (!this.isConnected) return;
+        if (status.pending > 0) {
+          this.watchRules(ticks + 1);
+          return;
+        }
+        this.showLastRun(status.last_run_at);
+        await this.load();
+      } catch {
+        if (this.isConnected) this.watchRules(ticks + 1);
+      }
+    }, RULES_WATCH_MS);
   }
 
   private async applyRules(): Promise<void> {
@@ -396,9 +433,9 @@ export class PaprelTransactionInbox extends LitElement {
     this.actionError = "";
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
-      this.rulesNote = i18n.t("rulesApplied");
+      this.watchRules();
     } catch (err) {
-      if (this.errorCode(err) === "BANK_RULE_RUN_IN_PROGRESS") this.rulesNote = i18n.t("rulesRunning");
+      if (this.errorCode(err) === "BANK_RULE_RUN_IN_PROGRESS") this.watchRules();
       else this.actionError = i18n.t("rulesApplyFailed", { code: this.errorCode(err) || "ERROR" });
     }
   }

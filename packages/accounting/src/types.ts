@@ -700,6 +700,8 @@ export type StatementReconciliationSummary = {
   bank_to_books?: SignOffFigures | null;
   sign_off?: { completed_by?: { user_id: string; name?: string | null } | null; figures?: SignOffFigures | null } | null;
   period_lock?: StatementPeriodLock | null;
+  /** `legacy`: completed before statement sign-off; its lines stay open to matching. */
+  completion_path?: "strict" | "legacy" | null;
   blockers: {
     unreconciled_transactions: LineBlocker<BlockerBankLine>;
     ledger_only_lines: LineBlocker<ReconciliationJournalLine>;
