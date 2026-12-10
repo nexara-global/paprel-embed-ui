@@ -295,7 +295,7 @@ export class PaprelTransactionInbox extends LitElement {
 
   private async reconcilePair(event: CustomEvent<{ row: BankingTransaction; proposal: PairProposal }>): Promise<void> {
     const { row, proposal } = event.detail;
-    if (this.busyId) return;
+    if (this.busyId || this.rulesStale) return;
     this.busyId = row.id;
     this.actionError = "";
     try {
@@ -418,12 +418,25 @@ export class PaprelTransactionInbox extends LitElement {
     this.rulesWatch = undefined;
   }
 
-  // Rules run in the background, so the proposals on screen go stale until the run ends: watch
-  // the run and reload once it has. Gives up after about two minutes; the note stays "running".
+  /**
+   * True from Apply until rows loaded after the run ended: a run can change a line's stored target,
+   * and reconcile-suggested accepts what is stored, not what the row on screen shows.
+   */
+  @state() private rulesStale = false;
+  @state() private rulesWatchTimedOut = false;
+
+  // Watch the run and reload once it has ended. After about two minutes Reconcile stays paused
+  // until a check finds the run finished and the queue reloads.
   private watchRules(ticks = 0): void {
     this.stopRulesWatch();
-    this.rulesNote = getEmbedI18n().t("rulesRunning");
-    if (ticks >= RULES_WATCH_TICKS) return;
+    this.rulesStale = true;
+    this.rulesWatchTimedOut = ticks >= RULES_WATCH_TICKS;
+    const i18n = getEmbedI18n();
+    if (this.rulesWatchTimedOut) {
+      this.rulesNote = i18n.t("rulesTimedOut");
+      return;
+    }
+    this.rulesNote = i18n.t("rulesRunning");
     this.rulesWatch = setTimeout(async () => {
       this.rulesWatch = undefined;
       try {
@@ -433,8 +446,14 @@ export class PaprelTransactionInbox extends LitElement {
           this.watchRules(ticks + 1);
           return;
         }
-        this.showLastRun(status.last_run_at);
         await this.load();
+        if (!this.isConnected) return;
+        if (this.error) {
+          this.watchRules(ticks + 1);
+          return;
+        }
+        this.rulesStale = false;
+        this.showLastRun(status.last_run_at);
       } catch {
         if (this.isConnected) this.watchRules(ticks + 1);
       }
@@ -444,12 +463,17 @@ export class PaprelTransactionInbox extends LitElement {
   private async applyRules(): Promise<void> {
     const i18n = getEmbedI18n();
     this.actionError = "";
+    this.rulesStale = true;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
       this.watchRules();
     } catch (err) {
       if (this.errorCode(err) === "BANK_RULE_RUN_IN_PROGRESS") this.watchRules();
-      else this.actionError = i18n.t("rulesApplyFailed", { code: this.errorCode(err) || "ERROR" });
+      else {
+        // Nothing was started, so the rows on screen are still current.
+        this.rulesStale = false;
+        this.actionError = i18n.t("rulesApplyFailed", { code: this.errorCode(err) || "ERROR" });
+      }
     }
   }
 
@@ -488,6 +512,9 @@ export class PaprelTransactionInbox extends LitElement {
       <div class="queue-tools">
         ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
+        ${this.rulesStale && this.rulesWatchTimedOut
+          ? html`<button type="button" class="link" @click=${() => this.watchRules()}>${getEmbedI18n().t("rulesCheckAgain")}</button>`
+          : null}
         <button type="button" class="secondary" @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
           <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>
@@ -619,6 +646,7 @@ export class PaprelTransactionInbox extends LitElement {
               .currency=${this.currency}
               .done=${this.done}
               busy-id=${this.busyId}
+              ?hold=${this.rulesStale}
               @pair-reconcile=${this.reconcilePair}
               @pair-review=${this.openMatching}
               @pair-find=${this.openMatching}

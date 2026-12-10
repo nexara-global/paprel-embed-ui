@@ -34,3 +34,9 @@ test("bridge gap adds the opening difference to what is unexplained", () => {
   assert.equal(bridgeGap(figures), 0);
   assert.equal(bridgeGap({ ...figures, opening_difference: "2.50", unexplained_difference: "-0.10" }), 2.4);
 });
+
+test("keeps a 0.001 KWD gap instead of rounding it to agreement", () => {
+  const kwd = { ...figures, opening_difference: "0", unexplained_difference: "0.001" };
+  assert.equal(bridgeGap(kwd, "KWD"), 0.001);
+  assert.equal(adjustedStatementBalance("10.125", { ...figures, book_receipts_not_on_statement: { count: 0, total: "0" }, book_payments_not_on_statement: { count: 0, total: "0" }, bank_lines_not_in_books: { count: 0, total: "0" } }, "KWD"), 10.125);
+});

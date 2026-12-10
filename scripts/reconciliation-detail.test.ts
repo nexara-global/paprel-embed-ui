@@ -45,6 +45,7 @@ type Call = { method: string; url: URL };
 let calls: Call[] = [];
 let summaries: Record<string, Summary> = {};
 let transactions: unknown[] = [];
+let rulesPending = 0;
 const gates = new Map<string, () => void>();
 
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -55,6 +56,12 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     // Statement B's summary is held until the test releases it.
     if (m[1] === "B") await new Promise<void>((resolve) => gates.set("B", resolve));
     return new Response(JSON.stringify({ data: summaries[m[1]] ?? summary(m[1]) }), { status: 200 });
+  }
+  if (url.pathname.endsWith("/reconciliations/next-period")) {
+    return new Response(JSON.stringify({ data: { start_date: "2026-11-01", opening_balance: "10.125", previous_reconciliation_id: null } }), { status: 200 });
+  }
+  if (url.pathname.endsWith("/bank-rules/status")) {
+    return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null } }), { status: 200 });
   }
   if (url.pathname.endsWith("/v1/accounting/transactions")) {
     return new Response(JSON.stringify({ data: { transactions, total_records: transactions.length } }), { status: 200 });
@@ -89,6 +96,7 @@ beforeEach(() => {
   calls = [];
   summaries = {};
   transactions = [];
+  rulesPending = 0;
   document.body.replaceChildren();
 });
 // The client's token-refresh timer and happy-dom both keep the process alive.
@@ -140,6 +148,21 @@ describe("reconciliation detail", () => {
     assert.equal(buttons(el).includes("Confirm 3 of 7"), true, buttons(el).join(" | "));
   });
 
+  it("closes an open Complete confirmation when a refresh brings a hard lock", async () => {
+    const lock = { level: "SOFT", identifier: "FY26", label: "FY26" };
+    summaries.L = summary("L", { status: "draft", can_complete: true, period_lock: lock });
+    const el = await mount<Lit & { refresh(): Promise<void> }>("paprel-reconciliation-detail", { reconciliationId: "L" });
+    const complete = [...el.shadowRoot!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Complete reconciliation");
+    complete!.click();
+    await el.updateComplete;
+    assert.equal(Boolean(el.shadowRoot!.querySelector(".confirm")), true, "confirmation is open");
+
+    summaries.L = summary("L", { status: "draft", can_complete: true, period_lock: { ...lock, level: "HARD" } });
+    await el.refresh();
+    await el.updateComplete;
+    assert.equal(Boolean(el.shadowRoot!.querySelector(".confirm")), false, "the confirmation closes under a hard lock");
+  });
+
   it("opens the queue on the statement's dates", async () => {
     summaries.Q = summary("Q", {
       status: "draft",
@@ -169,5 +192,51 @@ describe("transaction inbox", () => {
     assert.equal(Boolean(pairs), true, "paired layout renders");
     pairs!.dispatchEvent(new CustomEvent("pair-review", { detail: { row } }));
     assert.equal(selected, false, "a host that handles resource-open owns navigation");
+  });
+
+  it("holds Reconcile from Apply rules until rows reload after the run", async () => {
+    transactions = [
+      {
+        id: "line-r",
+        date: "2026-11-03",
+        currency: "USD",
+        amount: "120.00",
+        available_balance: "-120.00",
+        transaction_type: "withdrawal",
+        matches: [{ entity: "bill", entity_id: "b1", doc_amount: "120.00", doc_currency: "USD", score: "90", confidence_tier: "high" }],
+        suggested_match: { source: "rule", record_type: "bill", record_id: "b1", amount: "120.00", reconcilable: true, reasons: [] },
+      },
+    ];
+    const el = await mount<Lit>("paprel-transaction-inbox", { bankAccountId: "acc" });
+    const pairs = () => el.shadowRoot!.querySelector("paprel-bank-line-pairs") as Lit;
+    const go = () => pairs().shadowRoot!.querySelector("button.go") as HTMLButtonElement;
+    await pairs().updateComplete;
+    assert.equal(go().disabled, false, "Reconcile starts enabled");
+
+    rulesPending = 1;
+    const apply = [...el.shadowRoot!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Apply rules");
+    apply!.click();
+    await settle();
+    await pairs().updateComplete;
+    assert.equal(go().disabled, true, "Reconcile is held while the run is pending");
+    pairs().dispatchEvent(new CustomEvent("pair-reconcile", { detail: { row: transactions[0], proposal: {} } }));
+    await settle();
+    assert.equal(calls.some((c) => c.url.pathname.endsWith("reconcile-suggested")), false, "the handler refuses too");
+
+    rulesPending = 0;
+    await new Promise((resolve) => setTimeout(resolve, 3300));
+    await settle();
+    await pairs().updateComplete;
+    assert.equal(go().disabled, false, "Reconcile returns once fresh rows are loaded");
+  });
+});
+
+describe("reconciliation form", () => {
+  it("keeps the opening balance exactly as Core gives it", async () => {
+    const el = await mount<Lit>("paprel-reconciliation-form", { bankAccountId: "acc", currency: "KWD" });
+    await settle();
+    await el.updateComplete;
+    const values = [...el.shadowRoot!.querySelectorAll("input")].map((i) => (i as HTMLInputElement).value);
+    assert.equal(values.includes("10.125"), true, values.join(" | "));
   });
 });

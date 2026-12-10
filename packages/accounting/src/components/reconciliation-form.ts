@@ -69,7 +69,8 @@ export class PaprelReconciliationForm extends LitElement {
     }
     this.startDate = this.next.start_date ?? this.startDate;
     // A first period's opening balance is a suggestion from the books; the user may change it.
-    if (this.next.opening_balance != null) this.openingBalance = Number(this.next.opening_balance).toFixed(2);
+    // Kept as Core's decimal string: rounding would change a KWD 10.125 balance.
+    if (this.next.opening_balance != null) this.openingBalance = String(this.next.opening_balance);
     this.suggestEnd();
   }
 

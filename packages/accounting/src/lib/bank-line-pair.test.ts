@@ -73,3 +73,8 @@ test("create options follow the line's direction", () => {
   assert.deepEqual(createOptions(line()), ["expense", "bill_payment", "credit_note_refund", "journal_entry"]);
   assert.deepEqual(createOptions(line({ transaction_type: "deposit" })), ["invoice_payment", "journal_entry"]);
 });
+
+test("compares amounts at the currency's precision", () => {
+  assert.deepEqual(amountDelta("10.125", "10.124", "KWD"), { amount: 0.001, direction: "over" });
+  assert.deepEqual(amountDelta("10", "10.004"), { amount: 0, direction: "exact" });
+});

@@ -1,6 +1,7 @@
 // Port of the web app's paired-queue logic, so both UIs classify a bank line the same way. Core decides
 // eligibility (`reconcilable`); scoring only finds and ranks candidates.
 import type { BankingTransaction, SuggestedMatch, SuggestionReason, TransactionMatch } from "../types.js";
+import { sumMinor } from "./money-format.js";
 
 export type PairKind = "late" | "held" | "ready" | "review" | "none";
 
@@ -39,11 +40,11 @@ export function rankMatches(matches: TransactionMatch[] | null | undefined): Tra
     .map(({ match }) => match);
 }
 
-export function amountDelta(documentAmount: unknown, selectedAmount: unknown): AmountDelta | null {
+export function amountDelta(documentAmount: unknown, selectedAmount: unknown, currency?: string | null): AmountDelta | null {
   const doc = Math.abs(Number(documentAmount));
   const selected = Math.abs(Number(selectedAmount));
   if (!Number.isFinite(doc) || !Number.isFinite(selected)) return null;
-  const difference = Math.round((doc - selected) * 100) / 100;
+  const difference = sumMinor(currency, [1, doc], [-1, selected]);
   if (difference === 0) return { amount: 0, direction: "exact" };
   return { amount: Math.abs(difference), direction: difference > 0 ? "over" : "under" };
 }
@@ -52,7 +53,7 @@ export function amountDelta(documentAmount: unknown, selectedAmount: unknown): A
 function deltaOf(candidate: TransactionMatch, row: BankingTransaction): AmountDelta | null {
   if (candidate.doc_currency && row.currency && candidate.doc_currency !== row.currency) return null;
   if (candidate.doc_amount == null) return null;
-  return amountDelta(candidate.doc_amount, row.available_balance ?? row.amount);
+  return amountDelta(candidate.doc_amount, row.available_balance ?? row.amount, row.currency ?? candidate.doc_currency);
 }
 
 export function pairProposal(row: BankingTransaction): PairProposal {

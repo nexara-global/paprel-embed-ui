@@ -1,6 +1,5 @@
 import type { SignOffFigures } from "../types.js";
-
-const round2 = (value: number): number => Math.round(value * 100) / 100;
+import { sumMinor } from "./money-format.js";
 
 /** Statements usually run to a month end: the start month's last day, or today if that is sooner. */
 export function suggestedEndDate(startDate: string, today: string): string {
@@ -12,16 +11,17 @@ export function suggestedEndDate(startDate: string, today: string): string {
 }
 
 /** Statement balance adjusted by the reconciling items, as the bank-to-books bridge shows it. */
-export function adjustedStatementBalance(statementBalance: string, figures: SignOffFigures): number {
-  return round2(
-    Number(statementBalance) +
-      Number(figures.book_receipts_not_on_statement.total) -
-      Number(figures.book_payments_not_on_statement.total) -
-      Number(figures.bank_lines_not_in_books.total),
+export function adjustedStatementBalance(statementBalance: string, figures: SignOffFigures, currency?: string | null): number {
+  return sumMinor(
+    currency,
+    [1, statementBalance],
+    [1, figures.book_receipts_not_on_statement.total],
+    [-1, figures.book_payments_not_on_statement.total],
+    [-1, figures.bank_lines_not_in_books.total],
   );
 }
 
 /** What still separates the statement from the books; zero when they agree. */
-export function bridgeGap(figures: SignOffFigures): number {
-  return round2(Number(figures.opening_difference || 0) + Number(figures.unexplained_difference));
+export function bridgeGap(figures: SignOffFigures, currency?: string | null): number {
+  return sumMinor(currency, [1, figures.opening_difference], [1, figures.unexplained_difference]);
 }

@@ -36,3 +36,20 @@ export function signedDecimal(value: unknown, moneyOut: boolean): string {
   const magnitude = raw.replace(/^[-+]/, "");
   return moneyOut && Number(magnitude) !== 0 ? `-${magnitude}` : magnitude;
 }
+
+/** The currency's minor units (KWD 3, JPY 0); 2 when the currency is unknown. */
+export function minorUnits(currency?: string | null): number {
+  if (!currency) return 2;
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
+/** Sums signed amounts in whole minor units, so the result carries the currency's precision and no float drift. */
+export function sumMinor(currency: string | null | undefined, ...amounts: Array<[sign: 1 | -1, value: unknown]>): number {
+  const scale = 10 ** minorUnits(currency);
+  const units = amounts.reduce((total, [sign, value]) => total + sign * Math.round(Number(value || 0) * scale), 0);
+  return units / scale;
+}

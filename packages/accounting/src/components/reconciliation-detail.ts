@@ -126,6 +126,10 @@ export class PaprelReconciliationDetail extends LitElement {
       // A slower answer for a statement no longer shown is dropped.
       if (id !== this.reconciliationId) return;
       this.summary = summary;
+      // A refresh can make an open confirmation ineligible (a hard lock, a void elsewhere); close it so
+      // the reason shows instead of a button that does nothing.
+      if (this.confirming === "complete" && (summary.status !== "draft" || !this.canComplete(summary))) this.confirming = "";
+      if (this.confirming === "void" && summary.status !== "completed") this.confirming = "";
     } catch (err) {
       if (id !== this.reconciliationId) return;
       this.error = err instanceof Error ? err.message : String(err);
@@ -409,7 +413,7 @@ export class PaprelReconciliationDetail extends LitElement {
   private renderBridge(s: StatementReconciliationSummary, figures: SignOffFigures) {
     const i18n = getEmbedI18n();
     const count = (n: number) => (n ? html`<span class="sub">(${n})</span>` : nothing);
-    const gap = bridgeGap(figures);
+    const gap = bridgeGap(figures, s.currency || this.currency);
     const agrees = gap === 0;
     return html`<section>
       <h3>${i18n.t("stmtBankToBooks")}</h3>
@@ -421,7 +425,7 @@ export class PaprelReconciliationDetail extends LitElement {
           <dd>${this.money(-Math.abs(Number(figures.book_payments_not_on_statement.total)))}</dd></div>
         <div><dt>${i18n.t("stmtBankNotInBooks")}${count(figures.bank_lines_not_in_books.count)}</dt>
           <dd>${this.money(-Number(figures.bank_lines_not_in_books.total))}</dd></div>
-        <div class="subtotal"><dt>${i18n.t("stmtAdjusted")}</dt><dd>${this.money(adjustedStatementBalance(s.statement_balance, figures))}</dd></div>
+        <div class="subtotal"><dt>${i18n.t("stmtAdjusted")}</dt><dd>${this.money(adjustedStatementBalance(s.statement_balance, figures, s.currency || this.currency))}</dd></div>
         <div><dt>${i18n.t("stmtBookBalance")}</dt><dd>${this.money(figures.book_balance)}</dd></div>
         <div class="total"><dt>${i18n.t("stmtUnexplained")}</dt>
           <dd><span class=${agrees ? "ok" : ""}>${agrees ? `✓ ${i18n.t("stmtAgrees")}` : this.money(gap)}</span></dd></div>

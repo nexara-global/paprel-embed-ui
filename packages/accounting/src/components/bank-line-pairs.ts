@@ -98,6 +98,8 @@ export class PaprelBankLinePairs extends LitElement {
   /** Lines reconciled on this page, by id: they fold to one line with Undo. */
   @property({ attribute: false }) done: Record<string, PairDone> = {};
   @property({ type: String, attribute: "busy-id" }) busyId = "";
+  /** Set while bank rules run: the proposals shown may no longer be what Core would reconcile. */
+  @property({ type: Boolean }) hold = false;
   @state() private menuFor = "";
 
   private offLocaleChange?: () => void;
@@ -184,9 +186,9 @@ export class PaprelBankLinePairs extends LitElement {
     const i18n = getEmbedI18n();
     const busy = this.busyId === row.id;
     if (proposal.kind === "ready") {
-      return html`<div class="mid ready"><button type="button" class="primary go" ?disabled=${busy}
-        title=${[i18n.t("pairExact"), this.sourceLabel(proposal)].join(" · ")}
-        @click=${() => this.emit("pair-reconcile", { row, proposal })}>✓ ${i18n.t("pairReconcile")}</button></div>`;
+      return html`<div class="mid ready"><button type="button" class="primary go" ?disabled=${busy || this.hold}
+        title=${this.hold ? i18n.t("pairHeld") : [i18n.t("pairExact"), this.sourceLabel(proposal)].join(" · ")}
+        @click=${() => !this.hold && this.emit("pair-reconcile", { row, proposal })}>✓ ${i18n.t("pairReconcile")}</button></div>`;
     }
     if (proposal.kind === "review") {
       const why = this.evidence(proposal, row);
