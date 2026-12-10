@@ -46,6 +46,9 @@ let calls: Call[] = [];
 let summaries: Record<string, Summary> = {};
 let transactions: unknown[] = [];
 let rulesPending = 0;
+let applyError: string | null = null;
+let releaseHeldList: (() => void) | null = null;
+let holdNextList = false;
 const gates = new Map<string, () => void>();
 
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
@@ -63,8 +66,18 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   if (url.pathname.endsWith("/bank-rules/status")) {
     return new Response(JSON.stringify({ data: { pending: rulesPending, last_run_at: null } }), { status: 200 });
   }
+  if (url.pathname.endsWith("/bank-rules/apply")) {
+    if (applyError) return new Response(JSON.stringify({ error: { message: applyError } }), { status: 409 });
+    return new Response(JSON.stringify({ data: {} }), { status: 200 });
+  }
   if (url.pathname.endsWith("/v1/accounting/transactions")) {
-    return new Response(JSON.stringify({ data: { transactions, total_records: transactions.length } }), { status: 200 });
+    // The rows are read when the request arrives, as a server would.
+    const body = JSON.stringify({ data: { transactions, total_records: transactions.length } });
+    if (holdNextList) {
+      holdNextList = false;
+      await new Promise<void>((resolve) => (releaseHeldList = resolve));
+    }
+    return new Response(body, { status: 200 });
   }
   return new Response(JSON.stringify({ data: {} }), { status: 200 });
 }) as typeof fetch;
@@ -97,6 +110,9 @@ beforeEach(() => {
   summaries = {};
   transactions = [];
   rulesPending = 0;
+  applyError = null;
+  holdNextList = false;
+  releaseHeldList = null;
   document.body.replaceChildren();
 });
 // The client's token-refresh timer and happy-dom both keep the process alive.
@@ -177,6 +193,32 @@ describe("reconciliation detail", () => {
   });
 });
 
+const readyRow = (target: string) => ({
+  id: "line-r",
+  date: "2026-11-03",
+  currency: "USD",
+  amount: "120.00",
+  available_balance: "-120.00",
+  transaction_type: "withdrawal",
+  matches: [{ entity: "invoice", entity_id: target, doc_amount: "120.00", doc_currency: "USD", score: "90", confidence_tier: "high" }],
+  suggested_match: { source: "rule", record_type: "invoice", record_id: target, amount: "120.00", reconcilable: true, reasons: [] },
+});
+const rowsOf = (el: Lit) =>
+  ((el as unknown as { rows: Array<{ suggested_match?: { record_id?: string } }> }).rows ?? []).map((r) => r.suggested_match?.record_id);
+// The rule watch checks every 3 s.
+const afterWatchTick = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 3300));
+  await settle();
+};
+async function mountQueue() {
+  const el = await mount<Lit>("paprel-transaction-inbox", { bankAccountId: "acc" });
+  const pairs = () => el.shadowRoot!.querySelector("paprel-bank-line-pairs") as Lit;
+  const go = () => pairs().shadowRoot!.querySelector("button.go") as HTMLButtonElement;
+  const apply = () => [...el.shadowRoot!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Apply rules") as HTMLButtonElement;
+  await pairs().updateComplete;
+  return { el, pairs, go, apply };
+}
+
 describe("transaction inbox", () => {
   it("sends the period filter and lets the host take navigation in paired mode", async () => {
     const row = { id: "line-1", date: "2026-11-03", amount: "5.00", transaction_type: "withdrawal", description: "Coffee" };
@@ -195,28 +237,14 @@ describe("transaction inbox", () => {
   });
 
   it("holds Reconcile from Apply rules until rows reload after the run", async () => {
-    transactions = [
-      {
-        id: "line-r",
-        date: "2026-11-03",
-        currency: "USD",
-        amount: "120.00",
-        available_balance: "-120.00",
-        transaction_type: "withdrawal",
-        matches: [{ entity: "bill", entity_id: "b1", doc_amount: "120.00", doc_currency: "USD", score: "90", confidence_tier: "high" }],
-        suggested_match: { source: "rule", record_type: "bill", record_id: "b1", amount: "120.00", reconcilable: true, reasons: [] },
-      },
-    ];
-    const el = await mount<Lit>("paprel-transaction-inbox", { bankAccountId: "acc" });
-    const pairs = () => el.shadowRoot!.querySelector("paprel-bank-line-pairs") as Lit;
-    const go = () => pairs().shadowRoot!.querySelector("button.go") as HTMLButtonElement;
-    await pairs().updateComplete;
+    transactions = [readyRow("b1")];
+    const { el, go, apply, pairs } = await mountQueue();
     assert.equal(go().disabled, false, "Reconcile starts enabled");
 
     rulesPending = 1;
-    const apply = [...el.shadowRoot!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Apply rules");
-    apply!.click();
+    apply().click();
     await settle();
+    assert.equal(apply().disabled, true, "a second Apply waits for the refresh");
     await pairs().updateComplete;
     assert.equal(go().disabled, true, "Reconcile is held while the run is pending");
     pairs().dispatchEvent(new CustomEvent("pair-reconcile", { detail: { row: transactions[0], proposal: {} } }));
@@ -224,10 +252,58 @@ describe("transaction inbox", () => {
     assert.equal(calls.some((c) => c.url.pathname.endsWith("reconcile-suggested")), false, "the handler refuses too");
 
     rulesPending = 0;
-    await new Promise((resolve) => setTimeout(resolve, 3300));
-    await settle();
+    await afterWatchTick();
     await pairs().updateComplete;
     assert.equal(go().disabled, false, "Reconcile returns once fresh rows are loaded");
+    void el;
+  });
+
+  it("keeps the hold when Apply answers with an error", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    applyError = "BANK_RULE_RUN_COOLDOWN";
+    transactions = [readyRow("INV-B")]; // an earlier run changed the target
+    apply().click();
+    await settle();
+    await pairs().updateComplete;
+    assert.equal(go().disabled, true, "an error is not proof the rows are current");
+    assert.equal(el.shadowRoot!.textContent?.includes("ran a few minutes ago"), true);
+    await afterWatchTick();
+    await pairs().updateComplete;
+    assert.equal(rowsOf(el)[0], "INV-B");
+    assert.equal(go().disabled, false);
+  });
+
+  it("drops a list response that predates the rule refresh", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    holdNextList = true;
+    void (el as unknown as { refresh(): Promise<void> }).refresh(); // reads INV-A, answers late
+    await settle();
+    apply().click();
+    await settle();
+    transactions = [readyRow("INV-B")];
+    await afterWatchTick();
+    assert.equal(rowsOf(el)[0], "INV-B");
+    releaseHeldList?.();
+    await settle();
+    await pairs().updateComplete;
+    assert.equal(rowsOf(el)[0], "INV-B", "the late INV-A answer is dropped");
+    assert.equal(go().disabled, false);
+  });
+
+  it("resumes the rule check when the inbox is reattached", async () => {
+    transactions = [readyRow("INV-A")];
+    const { el, go, apply, pairs } = await mountQueue();
+    rulesPending = 1;
+    apply().click();
+    await settle();
+    el.remove();
+    rulesPending = 0;
+    document.body.append(el);
+    await afterWatchTick();
+    await pairs().updateComplete;
+    assert.equal(go().disabled, false);
   });
 });
 

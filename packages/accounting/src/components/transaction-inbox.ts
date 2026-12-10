@@ -176,6 +176,8 @@ export class PaprelTransactionInbox extends LitElement {
     super.connectedCallback();
     this.searchDraft = this.search;
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
+    // Detaching stops the rule watch; a held queue must resume it or Reconcile stays held for good.
+    if (this.rulesStale) this.watchRules();
     await this.load();
   }
 
@@ -217,7 +219,14 @@ export class PaprelTransactionInbox extends LitElement {
     return this.inbox === "uncategorized" && this.layout === "paired";
   }
 
+  /** Each list request's number; only the latest may update the view. */
+  private loadSeq = 0;
+  /** Set when a rule run ends: rows from a request numbered at or above it release the Reconcile hold. */
+  private freshFromSeq = 0;
+  private lastRunAt: string | null | undefined;
+
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     this.loading = true;
     this.error = "";
     this.actionError = "";
@@ -237,17 +246,28 @@ export class PaprelTransactionInbox extends LitElement {
         matchCounts: paired || undefined,
         matchStatus: paired && this.matchStatus !== "all" ? this.matchStatus : undefined,
       });
+      // An older request answering late would put back rows a rule run has replaced.
+      if (seq !== this.loadSeq) return;
       this.rows = result.transactions;
       this.matchCounts = result.matchCounts ?? null;
       if (this.inbox === "uncategorized") void this.loadRulesStatus();
       this.done = {};
       this.totalRecords = result.totalRecords ?? result.transactions.length;
+      if (this.rulesStale && this.freshFromSeq && seq >= this.freshFromSeq) {
+        this.rulesStale = false;
+        this.freshFromSeq = 0;
+        if (this.lastRunAt) this.showLastRun(this.lastRunAt);
+        else this.rulesNote = "";
+      }
     } catch (err) {
+      if (seq !== this.loadSeq) return;
       this.error = err instanceof Error ? err.message : "Failed to load transactions";
       this.rows = [];
       this.totalRecords = 0;
+      // Held with no watch running: offer Check again rather than a queue that never unlocks.
+      if (this.rulesStale && !this.rulesWatch) this.rulesWatchTimedOut = true;
     } finally {
-      this.loading = false;
+      if (seq === this.loadSeq) this.loading = false;
     }
   }
 
@@ -424,12 +444,14 @@ export class PaprelTransactionInbox extends LitElement {
    */
   @state() private rulesStale = false;
   @state() private rulesWatchTimedOut = false;
+  @state() private rulesError = "";
 
   // Watch the run and reload once it has ended. After about two minutes Reconcile stays paused
   // until a check finds the run finished and the queue reloads.
   private watchRules(ticks = 0): void {
     this.stopRulesWatch();
     this.rulesStale = true;
+    this.freshFromSeq = 0;
     this.rulesWatchTimedOut = ticks >= RULES_WATCH_TICKS;
     const i18n = getEmbedI18n();
     if (this.rulesWatchTimedOut) {
@@ -446,14 +468,11 @@ export class PaprelTransactionInbox extends LitElement {
           this.watchRules(ticks + 1);
           return;
         }
+        // Any request issued from here on reads post-run rows; the first to land releases the hold.
+        this.lastRunAt = status.last_run_at;
+        this.freshFromSeq = this.loadSeq + 1;
         await this.load();
-        if (!this.isConnected) return;
-        if (this.error) {
-          this.watchRules(ticks + 1);
-          return;
-        }
-        this.rulesStale = false;
-        this.showLastRun(status.last_run_at);
+        if (this.isConnected && this.rulesStale && this.error) this.watchRules(ticks + 1);
       } catch {
         if (this.isConnected) this.watchRules(ticks + 1);
       }
@@ -461,20 +480,20 @@ export class PaprelTransactionInbox extends LitElement {
   }
 
   private async applyRules(): Promise<void> {
+    if (this.rulesStale) return;
     const i18n = getEmbedI18n();
-    this.actionError = "";
+    this.rulesError = "";
     this.rulesStale = true;
     try {
       await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
-      this.watchRules();
     } catch (err) {
-      if (this.errorCode(err) === "BANK_RULE_RUN_IN_PROGRESS") this.watchRules();
-      else {
-        // Nothing was started, so the rows on screen are still current.
-        this.rulesStale = false;
-        this.actionError = i18n.t("rulesApplyFailed", { code: this.errorCode(err) || "ERROR" });
-      }
+      const code = this.errorCode(err);
+      if (code === "BANK_RULE_RUN_COOLDOWN") this.rulesError = i18n.t("rulesCooldown");
+      else if (code !== "BANK_RULE_RUN_IN_PROGRESS") this.rulesError = i18n.t("rulesApplyFailed", { code: code || "ERROR" });
     }
+    // Whatever Apply answered, a run may have changed the rows (an earlier one, or this one behind a
+    // lost response): Reconcile waits for a status check and a reload.
+    this.watchRules();
   }
 
   private clearPeriod(): void {
@@ -512,10 +531,11 @@ export class PaprelTransactionInbox extends LitElement {
       <div class="queue-tools">
         ${this.dateRange ? this.renderPeriodChip() : null}
         ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
+        ${this.rulesError ? html`<span class="rules-note" role="alert">${this.rulesError}</span>` : null}
         ${this.rulesStale && this.rulesWatchTimedOut
           ? html`<button type="button" class="link" @click=${() => this.watchRules()}>${getEmbedI18n().t("rulesCheckAgain")}</button>`
           : null}
-        <button type="button" class="secondary" @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
+        <button type="button" class="secondary" ?disabled=${this.rulesStale} @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
         <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
           <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>
           <button type="button" aria-pressed=${this.layout === "lines" ? "true" : "false"} @click=${() => this.setLayout("lines")}>${i18n.t("layoutLines")}</button>
