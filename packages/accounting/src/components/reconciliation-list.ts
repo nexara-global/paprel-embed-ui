@@ -86,7 +86,8 @@ export class PaprelReconciliationList extends LitElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -94,8 +95,14 @@ export class PaprelReconciliationList extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** The first update always loads, even when the host set none of the watched properties. */
+  private mountLoaded = false;
+
   async updated(changed: Map<string, unknown>): Promise<void> {
+    const first = !this.mountLoaded;
+    this.mountLoaded = true;
     if (
+      first ||
       changed.has("bankAccountId") ||
       changed.has("status") ||
       changed.has("page") ||

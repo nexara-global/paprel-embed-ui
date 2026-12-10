@@ -97,7 +97,8 @@ export class PaprelBankAccountDetail extends LitElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    if (this.accountId) await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated && this.accountId) await this.load();
   }
 
   disconnectedCallback(): void {

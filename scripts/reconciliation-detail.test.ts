@@ -485,6 +485,27 @@ describe("transaction inbox", () => {
   });
 });
 
+describe("mount loading", () => {
+  const listCalls = (suffix: string) => calls.filter((c) => c.url.pathname.endsWith(suffix)).length;
+
+  it("reads the queue once on mount and once more on re-attach", async () => {
+    transactions = [readyRow("INV-A")];
+    const el = await mount<Lit>("paprel-transaction-inbox", { bankAccountId: "acc" });
+    assert.equal(listCalls("/v1/accounting/transactions"), 1);
+    el.remove();
+    document.body.append(el);
+    await settle();
+    assert.equal(listCalls("/v1/accounting/transactions"), 2);
+  });
+
+  it("loads a list once even when the host sets none of its filters", async () => {
+    await mount<Lit>("paprel-reconciliation-list", { bankAccountId: "acc" });
+    assert.equal(listCalls("/v1/accounting/reconciliations"), 1);
+    await mount<Lit>("paprel-journal-list", {});
+    assert.equal(listCalls("/v1/accounting/journals"), 1);
+  });
+});
+
 describe("reconciliation form", () => {
   it("keeps the opening balance exactly as Core gives it", async () => {
     const el = await mount<Lit>("paprel-reconciliation-form", { bankAccountId: "acc", currency: "KWD" });

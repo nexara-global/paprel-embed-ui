@@ -34,7 +34,8 @@ export class PaprelGeneralLedger extends LitElement {
     if (!this.dateRange) this.dateRange = ytd.param;
     this.rangeFrom = ytd.from;
     this.rangeTo = ytd.to;
-    await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -42,8 +43,13 @@ export class PaprelGeneralLedger extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** The first update always loads, even when the host set none of the watched properties. */
+  private mountLoaded = false;
+
   async updated(changed: Map<string, unknown>): Promise<void> {
-    if (changed.has("dateRange") || changed.has("accountId") || changed.has("currency")) {
+    const first = !this.mountLoaded;
+    this.mountLoaded = true;
+    if (first || changed.has("dateRange") || changed.has("accountId") || changed.has("currency")) {
       await this.load();
     }
   }

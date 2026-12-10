@@ -28,7 +28,8 @@ export class PaprelTrialBalance extends LitElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -36,8 +37,13 @@ export class PaprelTrialBalance extends LitElement {
     super.disconnectedCallback();
   }
 
+  /** The first update always loads, even when the host set none of the watched properties. */
+  private mountLoaded = false;
+
   async updated(changed: Map<string, unknown>): Promise<void> {
-    if (changed.has("asOfDate") || changed.has("currency")) await this.load();
+    const first = !this.mountLoaded;
+    this.mountLoaded = true;
+    if (first || changed.has("asOfDate") || changed.has("currency")) await this.load();
   }
 
   async refresh(): Promise<void> {
