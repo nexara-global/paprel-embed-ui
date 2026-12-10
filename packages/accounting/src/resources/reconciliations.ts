@@ -1,11 +1,15 @@
 import type { HttpClient } from "@paprel/embed-core";
 import type {
   ListReconciliationsParams,
+  NextStatementPeriod,
+  OutstandingBookLines,
+  ReconciliationCompletePayload,
   ReconciliationFormPayload,
   ReconciliationListResult,
   ReconciliationRecord,
   ReconciliationSavePayload,
   ReconciliationVoidPayload,
+  StatementReconciliationSummary,
 } from "../types.js";
 
 function mapReconciliation(raw: unknown): ReconciliationRecord {
@@ -88,6 +92,42 @@ export function createReconciliationsResource(http: HttpClient) {
     async save(reconciliationId: string, payload: ReconciliationSavePayload): Promise<unknown> {
       return http.request("PUT", `/v1/accounting/reconciliations/${reconciliationId}/save`, {
         body: { ...payload, reconciliation_id: reconciliationId },
+      });
+    },
+
+    /** Start date and opening balance for the account's next statement. */
+    async nextPeriod(accountId: string): Promise<NextStatementPeriod> {
+      const data = await http.request<NextStatementPeriod>("GET", "/v1/accounting/reconciliations/next-period", {
+        query: { account: accountId },
+      });
+      return data ?? {};
+    },
+
+    /** Figures and blockers for one statement; `can_complete` says whether `complete` will succeed. */
+    async summary(reconciliationId: string): Promise<StatementReconciliationSummary> {
+      return http.request<StatementReconciliationSummary>(
+        "GET",
+        `/v1/accounting/reconciliations/${reconciliationId}/summary`,
+      );
+    },
+
+    async outstandingBookLines(
+      reconciliationId: string,
+      side: "receipts" | "payments",
+    ): Promise<OutstandingBookLines> {
+      return http.request<OutstandingBookLines>(
+        "GET",
+        `/v1/accounting/reconciliations/${reconciliationId}/outstanding-book-lines`,
+        { query: { side } },
+      );
+    },
+
+    async complete(
+      reconciliationId: string,
+      payload: ReconciliationCompletePayload = {},
+    ): Promise<unknown> {
+      return http.request("PUT", `/v1/accounting/reconciliations/${reconciliationId}/complete`, {
+        body: payload,
       });
     },
 

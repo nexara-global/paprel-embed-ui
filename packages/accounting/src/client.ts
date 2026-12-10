@@ -1,6 +1,7 @@
 import { TtlCache, createHttpClient } from "@paprel/embed-core";
 import { createAccountsResource } from "./resources/accounts.js";
 import { createBankingResource } from "./resources/banking.js";
+import { createBankRulesResource } from "./resources/bank-rules.js";
 import { createJournalsResource } from "./resources/journals.js";
 import { createReportsResource } from "./resources/reports.js";
 import { createReconciliationsResource } from "./resources/reconciliations.js";
@@ -20,6 +21,7 @@ export function createAccountingClient(options: EmbedClientOptions) {
   const banking = createBankingResource(http);
   const transactions = createTransactionsResource(http);
   const reconciliations = createReconciliationsResource(http);
+  const bankRules = createBankRulesResource(http);
   const transactionLocks = createTransactionLocksResource(http);
 
   return {
@@ -29,6 +31,7 @@ export function createAccountingClient(options: EmbedClientOptions) {
     banking,
     transactions,
     reconciliations,
+    bankRules,
     transactionLocks,
     /** Bust reference-data cache (accounts list/tree). */
     refresh(): void {

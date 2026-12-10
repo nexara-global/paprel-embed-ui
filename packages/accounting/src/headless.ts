@@ -20,6 +20,7 @@ export { flattenStatementSections, defaultYearToDateRange, parseDateRangeParam, 
 export { ISO_DATE_PATTERN, normalizeIsoDate, todayIsoDate } from "./iso-date.js";
 export { buildConfirmMatchPayload } from "./match-confirm.js";
 export { createBankingResource, type BankingResource } from "./resources/banking.js";
+export { createBankRulesResource, type BankRulesResource } from "./resources/bank-rules.js";
 export { createTransactionsResource, normalizeTransactionListResponse, type TransactionsResource } from "./resources/transactions.js";
 export {
   computeJournalTotals,

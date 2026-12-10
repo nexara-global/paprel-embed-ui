@@ -24,8 +24,7 @@ const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
  *
  * Deliberately excluded, so a refresh does not quietly pull them in:
  *   GET /v1/accounting/expense-accounts      — expense module concern
- *   GET /v1/accounting/match-policies        — company-wide reconciliation
- *   PUT /v1/accounting/match-policies/default  configuration, not per-client
+ *   /v1/accounting/match-policies/*          — retired upstream; bank rules replace them
  */
 const CURATED_OPERATIONS = [
   "POST /v1/app-connect/oauth/token",
@@ -40,6 +39,17 @@ const CURATED_OPERATIONS = [
   "PUT /v1/accounting/accounts/{}",
   "DELETE /v1/accounting/accounts/{}",
   "GET /v1/accounting/bank-accounts",
+  "GET /v1/accounting/bank-rules",
+  "POST /v1/accounting/bank-rules",
+  "POST /v1/accounting/bank-rules/apply",
+  "POST /v1/accounting/bank-rules/draft-from-line",
+  "GET /v1/accounting/bank-rules/fields",
+  "PUT /v1/accounting/bank-rules/order",
+  "POST /v1/accounting/bank-rules/preview",
+  "GET /v1/accounting/bank-rules/status",
+  "GET /v1/accounting/bank-rules/{}",
+  "PUT /v1/accounting/bank-rules/{}",
+  "DELETE /v1/accounting/bank-rules/{}",
   "GET /v1/accounting/journals",
   "POST /v1/accounting/journals",
   "GET /v1/accounting/journals/for-entity",
@@ -72,10 +82,16 @@ const CURATED_OPERATIONS = [
   "POST /v1/accounting/dimensions/{}/values/{}/restore-label",
   "GET /v1/accounting/reconciliations",
   "POST /v1/accounting/reconciliations",
+  "GET /v1/accounting/reconciliations/next-period",
   "GET /v1/accounting/reconciliations/{}",
   "PUT /v1/accounting/reconciliations/{}",
   "DELETE /v1/accounting/reconciliations/{}",
+  "POST /v1/accounting/reconciliations/{}/attachment",
+  "DELETE /v1/accounting/reconciliations/{}/attachment/{}",
+  "PUT /v1/accounting/reconciliations/{}/complete",
+  "GET /v1/accounting/reconciliations/{}/outstanding-book-lines",
   "PUT /v1/accounting/reconciliations/{}/save",
+  "GET /v1/accounting/reconciliations/{}/summary",
   "PUT /v1/accounting/reconciliations/{}/void",
   "GET /v1/accounting/transactions",
   "GET /v1/accounting/transactions/{}",
@@ -83,6 +99,9 @@ const CURATED_OPERATIONS = [
   "POST /v1/accounting/transactions/confirm-match",
   "POST /v1/accounting/transactions/exclude",
   "POST /v1/accounting/transactions/find-group-match",
+  "POST /v1/accounting/transactions/import",
+  "POST /v1/accounting/transactions/reconcile",
+  "POST /v1/accounting/transactions/reconcile-suggested",
   "POST /v1/accounting/transactions/restore",
   "POST /v1/accounting/transactions/revert",
   "GET /v1/reports/trial-balance",
