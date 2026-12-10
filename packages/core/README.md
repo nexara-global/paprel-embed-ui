@@ -30,6 +30,7 @@ container.addEventListener("paprel:operation-success", (event) => {
 - `paprel:resource-open` is cancelable and reports `{ resource, id }`.
 - `paprel:view-change` reports complete collection state after search, filter, tab, sort, or pagination changes.
 - `paprel:operation-success` reports a localized success `message`, stable `action`, and optional `{ type, id }` resource after a mutation completes. Hosts can use it for toast feedback without coupling to component-specific events.
+- `paprel:create-record-requested` asks the host to create a record for a bank line: `{ recordType, bankAccountId, transaction }`, where `recordType` is `invoice_payment`, `bill_payment`, `credit_note_refund`, `expense` or `journal_entry` and `transaction.amount` is signed (negative for money out). The embed has no record forms; open your own and reconcile the line once the record exists.
 - Event payloads include `version: 1` and `source.component`.
 - Existing component-specific events remain available for pre-1.0 compatibility.
 

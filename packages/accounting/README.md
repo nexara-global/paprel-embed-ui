@@ -52,6 +52,10 @@ newLockButton.addEventListener("click", () => locks?.openCreate());
 
 Successful mutations emit the shared `paprel:operation-success` event documented by `@paprel/embed-core`.
 
+`<paprel-transaction-inbox>` shows the To reconcile lines paired by default: each bank line beside the record its bank rules propose, with Reconcile when the suggestion can be applied as is. Set `layout="lines"` for the plain list. A line with no record offers Create, which emits `paprel:create-record-requested` for the host to handle.
+
+Partners that hold their merchants' bank or settlement data send lines with `client.transactions.import({ account_id, currency, data })`, at most 500 rows per call. Each row's `key` is echoed back per row; a row the same user already sent is reported as `DUPLICATE_ENTRY_FOUND`.
+
 ### Match your product theme
 
 Override inherited semantic variables on a wrapper:

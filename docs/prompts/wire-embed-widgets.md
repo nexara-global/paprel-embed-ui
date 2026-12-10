@@ -46,7 +46,7 @@ Add Paprel embedded accounting widgets to my app.
 | `paprel-journal-editor` | `journal-id`, `mode`, `currency` |
 | `paprel-trial-balance` | `as-of-date` (YYYY-MM-DD) |
 | `paprel-banking-list` | (none) |
-| `paprel-transaction-inbox` | `bank-account-id`, `inbox` |
+| `paprel-transaction-inbox` | `bank-account-id`, `inbox`, `layout` (`paired` default, or `lines`), `match-status` |
 
 ---
 

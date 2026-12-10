@@ -25,6 +25,7 @@ const accountingTags = [
   "paprel-journal-detail",
   "paprel-journal-editor",
   "paprel-banking-list",
+  "paprel-bank-line-pairs",
   "paprel-transaction-inbox",
   "paprel-bank-account-detail",
   "paprel-transaction-detail",

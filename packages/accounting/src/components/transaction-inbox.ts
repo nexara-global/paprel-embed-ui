@@ -3,14 +3,38 @@ import { customElement, property, state } from "lit/decorators.js";
 import {
   formatJournalAmount,
   type BankingTransaction,
+  type MatchStatus,
+  type MatchStatusCounts,
   type TransactionInbox,
 } from "../headless.js";
 import { getEmbedClient, getEmbedI18n } from "../context.js";
 import { onEmbedLocaleChange } from "../locale-listener.js";
+import type { EmbedUiKey } from "../i18n/index.js";
+import { lateLineReason, type PairProposal } from "../lib/bank-line-pair.js";
+import { PaprelBankLinePairs, type PairDone } from "./bank-line-pairs.js";
 import sharedStyles from "@paprel/embed-ui/styles.css?inline";
-import { dispatchPaprelResourceOpen, dispatchPaprelViewChange, type PaprelViewChangeReason } from "@paprel/embed-core";
+import {
+  dispatchPaprelCreateRecordRequested,
+  dispatchPaprelOperationSuccess,
+  dispatchPaprelResourceOpen,
+  dispatchPaprelViewChange,
+  PaprelApiError,
+  type PaprelViewChangeReason,
+} from "@paprel/embed-core";
 
 const INBOX_VALUES: TransactionInbox[] = ["uncategorized", "categorized", "excluded"];
+
+export type QueueLayout = "paired" | "lines";
+type QueueFilter = "all" | MatchStatus;
+
+const FILTER_KEYS: Record<QueueFilter, EmbedUiKey> = {
+  all: "queueAll",
+  ready: "queueReady",
+  review: "queueReview",
+  held: "queueHeld",
+  none: "queueNone",
+  late: "queueLate",
+};
 
 @customElement("paprel-transaction-inbox")
 export class PaprelTransactionInbox extends LitElement {
@@ -69,15 +93,50 @@ export class PaprelTransactionInbox extends LitElement {
         text-transform: capitalize;
       }
 
-      .txn-type.deposit {
-        background: #dcfce7;
-        color: #166534;
+      .txn-type {
+        background: var(--paprel-color-surface-muted, #f4f4f0);
+        color: var(--paprel-color-muted, #5a5a54);
       }
 
-      .txn-type.withdrawal {
-        background: #fee2e2;
-        color: #991b1b;
+      .txn-type.deposit {
+        color: var(--paprel-color-positive, #286749);
       }
+
+      .queue-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 0.75rem;
+        border-bottom: 1px solid var(--paprel-color-border, #e5e5df);
+        margin-bottom: 0.85rem;
+      }
+
+      .queue-tabs { display: flex; gap: 1.5rem; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+      .queue-tabs button {
+        border: none;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        background: none;
+        padding: 0.4rem 0 0.55rem;
+        color: var(--paprel-color-muted, #5a5a54);
+        font-size: 0.9375rem;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .queue-tabs button[aria-selected="true"] {
+        color: var(--paprel-color-text, #1c1c18);
+        border-bottom-color: var(--paprel-color-text, #1c1c18);
+        font-weight: 600;
+      }
+      .queue-tabs .count { margin-left: 0.35rem; font-weight: 400; color: var(--paprel-color-muted, #5a5a54); }
+
+      .queue-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.5rem; padding-bottom: 0.45rem; }
+      .segmented { flex: none; }
+      .segmented { display: inline-flex; border: 1px solid var(--paprel-color-border, #e5e5df); border-radius: var(--paprel-radius-sm, 8px); overflow: hidden; }
+      .segmented button { border: none; border-radius: 0; background: none; padding: 0.3rem 0.8rem; font-size: 0.875rem; }
+      .segmented button[aria-pressed="true"] { background: var(--paprel-color-surface-muted, #f4f4f0); font-weight: 600; }
+      .rules-note { font-size: 0.8125rem; color: var(--paprel-color-muted, #5a5a54); }
     `,
   ];
 
@@ -88,6 +147,15 @@ export class PaprelTransactionInbox extends LitElement {
   @property({ type: String }) search = "";
   @property({ type: String }) currency = "";
   @property({ type: Boolean, attribute: "show-inbox-tabs" }) showInboxTabs = true;
+  /** Layout of the To reconcile inbox: each line beside its proposed record, or the plain list. */
+  @property({ type: String }) layout: QueueLayout = "paired";
+  /** Match state filter of the paired queue. */
+  @property({ type: String, attribute: "match-status" }) matchStatus: QueueFilter = "all";
+  @state() private matchCounts: MatchStatusCounts | null = null;
+  @state() private done: Record<string, PairDone> = {};
+  @state() private busyId = "";
+  @state() private actionError = "";
+  @state() private rulesNote = "";
   @state() private loading = true;
   @state() private error = "";
   @state() private rows: BankingTransaction[] = [];
@@ -117,7 +185,9 @@ export class PaprelTransactionInbox extends LitElement {
       changed.has("page") ||
       changed.has("pageSize") ||
       changed.has("search") ||
-      changed.has("currency")
+      changed.has("currency") ||
+      changed.has("layout") ||
+      changed.has("matchStatus")
     ) {
       if (changed.has("search")) this.searchDraft = this.search;
       await this.load();
@@ -134,11 +204,17 @@ export class PaprelTransactionInbox extends LitElement {
     return { posted: false, excluded: false };
   }
 
+  private paired(): boolean {
+    return this.inbox === "uncategorized" && this.layout === "paired";
+  }
+
   private async load(): Promise<void> {
     this.loading = true;
     this.error = "";
+    this.actionError = "";
     try {
       const { posted, excluded } = this.inboxParams();
+      const paired = this.paired();
       const result = await getEmbedClient().transactions.list({
         account: this.bankAccountId || undefined,
         posted,
@@ -147,8 +223,14 @@ export class PaprelTransactionInbox extends LitElement {
         pageSize: this.pageSize,
         currency: this.currency || undefined,
         description: this.search.trim() || undefined,
+        // Counts come from Core for the whole filtered list, not this page.
+        matchCounts: paired || undefined,
+        matchStatus: paired && this.matchStatus !== "all" ? this.matchStatus : undefined,
       });
       this.rows = result.transactions;
+      this.matchCounts = result.matchCounts ?? null;
+      if (this.inbox === "uncategorized") void this.loadRulesStatus();
+      this.done = {};
       this.totalRecords = result.totalRecords ?? result.transactions.length;
     } catch (err) {
       this.error = err instanceof Error ? err.message : "Failed to load transactions";
@@ -170,7 +252,182 @@ export class PaprelTransactionInbox extends LitElement {
       pageSize: this.pageSize,
       search: this.search.trim(),
       tab: this.inbox,
+      layout: this.layout,
+      matchStatus: this.matchStatus,
     } as const;
+  }
+
+  private setLayout(next: QueueLayout): void {
+    if (this.layout === next) return;
+    this.layout = next;
+    this.page = 1;
+    this.emitViewChange("filter");
+  }
+
+  private setMatchStatus(next: QueueFilter): void {
+    if (this.matchStatus === next) return;
+    this.matchStatus = next;
+    this.page = 1;
+    this.emitViewChange("filter");
+  }
+
+  /** Core puts the error code in `message`; `code` can be the bare HTTP status. */
+  private errorCode(err: unknown): string {
+    if (err instanceof PaprelApiError) return /^[A-Z][A-Z0-9_]+$/.test(err.message) ? err.message : String(err.code);
+    return err instanceof Error ? err.message : "";
+  }
+
+  private errorText(err: unknown): string {
+    const code = this.errorCode(err);
+    return getEmbedI18n().t("pairReconcileFailed", { code: code || "ERROR" });
+  }
+
+  private async reconcilePair(event: CustomEvent<{ row: BankingTransaction; proposal: PairProposal }>): Promise<void> {
+    const { row, proposal } = event.detail;
+    if (this.busyId) return;
+    this.busyId = row.id;
+    this.actionError = "";
+    try {
+      // The stored suggestion is reconciled as stored, so Core applies exactly what it proposed.
+      const { results } = await getEmbedClient().transactions.reconcileSuggested([row.id]);
+      const result = results[0];
+      if (!result || result.error_code) {
+        this.actionError = getEmbedI18n().t("pairReconcileFailed", { code: result?.error_code ?? "ERROR" });
+        return;
+      }
+      const label = PaprelBankLinePairs.recordLabel(proposal);
+      this.done = { ...this.done, [row.id]: { label, undoable: true } };
+      dispatchPaprelOperationSuccess(this, {
+        source: { component: this.localName },
+        action: "transaction.reconciled",
+        message: getEmbedI18n().t("pairReconciledWith", { record: label }),
+        resource: { type: "transaction", id: row.id },
+      });
+    } catch (err) {
+      this.actionError = this.errorText(err);
+    } finally {
+      this.busyId = "";
+    }
+  }
+
+  private async undoPair(event: CustomEvent<{ row: BankingTransaction }>): Promise<void> {
+    const { row } = event.detail;
+    if (this.busyId || !this.done[row.id]?.undoable) return;
+    this.busyId = row.id;
+    this.actionError = "";
+    try {
+      await getEmbedClient().transactions.revert([row.id]);
+      // Reload: reverting gives the record back, which can change other lines' suggestions.
+      await this.load();
+    } catch (err) {
+      this.actionError = this.errorText(err);
+    } finally {
+      this.busyId = "";
+    }
+  }
+
+  private openMatching(event: CustomEvent<{ row: BankingTransaction; proposal?: PairProposal }>): void {
+    const { row, proposal } = event.detail;
+    this.dispatchEvent(
+      new CustomEvent("transaction-select", {
+        detail: {
+          transactionId: row.id,
+          transaction: row,
+          candidateId: proposal?.candidate?.entity_id ?? proposal?.suggestion?.record_id ?? undefined,
+        },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private requestCreate(event: CustomEvent<{ row: BankingTransaction; recordType: string }>): void {
+    const { row, recordType } = event.detail;
+    const abs = Math.abs(Number(row.available_balance ?? row.amount ?? 0));
+    dispatchPaprelCreateRecordRequested(this, {
+      source: { component: this.localName },
+      recordType,
+      bankAccountId: this.bankAccountId || row.banking_account_id,
+      transaction: {
+        id: row.id,
+        date: row.date,
+        amount: (row.transaction_type === "withdrawal" ? -abs : abs).toFixed(2),
+        currency: row.currency ?? (this.currency || null),
+        description: row.description,
+        payee: row.payee ?? null,
+        reference: row.reference ?? row.transaction_identifier ?? null,
+      },
+    });
+  }
+
+  private openPeriod(event: CustomEvent<{ row: BankingTransaction }>): void {
+    const reconciliationId = lateLineReason(event.detail.row)?.params?.statement_reconciliation_id;
+    if (!reconciliationId) return;
+    this.dispatchEvent(
+      new CustomEvent("reconciliation-select", {
+        detail: { reconciliationId: String(reconciliationId) },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private rulesStatusLoaded = false;
+
+  // Read once per mount: rules status is company-wide, so paging or filtering does not change it.
+  private async loadRulesStatus(): Promise<void> {
+    if (this.rulesStatusLoaded) return;
+    this.rulesStatusLoaded = true;
+    try {
+      const status = await getEmbedClient().bankRules.status();
+      const i18n = getEmbedI18n();
+      if (status.pending > 0) this.rulesNote = i18n.t("rulesRunning");
+      else if (status.last_run_at) {
+        const at = new Intl.DateTimeFormat(i18n.locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(status.last_run_at));
+        this.rulesNote = i18n.t("rulesLastRun", { at });
+      }
+    } catch {
+      // The note is a hint; the queue works without it.
+    }
+  }
+
+  private async applyRules(): Promise<void> {
+    const i18n = getEmbedI18n();
+    this.actionError = "";
+    try {
+      await getEmbedClient().bankRules.apply(this.bankAccountId || undefined);
+      this.rulesNote = i18n.t("rulesApplied");
+    } catch (err) {
+      if (this.errorCode(err) === "BANK_RULE_RUN_IN_PROGRESS") this.rulesNote = i18n.t("rulesRunning");
+      else this.actionError = i18n.t("rulesApplyFailed", { code: this.errorCode(err) || "ERROR" });
+    }
+  }
+
+  private renderQueueBar() {
+    const i18n = getEmbedI18n();
+    const counts = this.matchCounts;
+    // Held and Locked only appear when the account has some, as in the web app.
+    const filters = (["all", "ready", "review", "held", "none", "late"] as QueueFilter[]).filter(
+      (value) => !["held", "late"].includes(value) || (counts?.[value] ?? 0) > 0 || this.matchStatus === value,
+    );
+    return html`<div class="queue-bar">
+      ${this.paired()
+        ? html`<div class="queue-tabs" role="tablist">
+            ${filters.map(
+              (value) => html`<button type="button" role="tab" aria-selected=${this.matchStatus === value ? "true" : "false"}
+                @click=${() => this.setMatchStatus(value)}>${i18n.t(FILTER_KEYS[value])}${counts ? html`<span class="count">${counts[value] ?? 0}</span>` : null}</button>`,
+            )}
+          </div>`
+        : html`<span></span>`}
+      <div class="queue-tools">
+        ${this.rulesNote ? html`<span class="rules-note" role="status">${this.rulesNote}</span>` : null}
+        <button type="button" class="secondary" @click=${() => this.applyRules()}>${i18n.t("rulesApply")}</button>
+        <div class="segmented" role="group" aria-label=${i18n.t("layoutLabel")}>
+          <button type="button" aria-pressed=${this.layout === "paired" ? "true" : "false"} @click=${() => this.setLayout("paired")}>${i18n.t("layoutPaired")}</button>
+          <button type="button" aria-pressed=${this.layout === "lines" ? "true" : "false"} @click=${() => this.setLayout("lines")}>${i18n.t("layoutLines")}</button>
+        </div>
+      </div>
+    </div>`;
   }
 
   private emitViewChange(reason: PaprelViewChangeReason): void {
@@ -284,10 +541,27 @@ export class PaprelTransactionInbox extends LitElement {
           </div>
         </div>
 
+        ${this.inbox === "uncategorized" ? this.renderQueueBar() : null}
         ${this.loading ? html`<div class="state-loading">${i18n.t("loadingTransactions")}</div>` : null}
         ${this.error ? html`<div class="ledger-error">${this.error}</div>` : null}
+        ${this.actionError ? html`<div class="ledger-error" role="alert">${this.actionError}</div>` : null}
 
-        ${!this.loading && !this.error
+        ${!this.loading && !this.error && this.paired()
+          ? html`<paprel-bank-line-pairs
+              .rows=${this.rows}
+              .currency=${this.currency}
+              .done=${this.done}
+              busy-id=${this.busyId}
+              @pair-reconcile=${this.reconcilePair}
+              @pair-review=${this.openMatching}
+              @pair-find=${this.openMatching}
+              @pair-undo=${this.undoPair}
+              @pair-create=${this.requestCreate}
+              @pair-open-period=${this.openPeriod}
+            ></paprel-bank-line-pairs>`
+          : null}
+
+        ${!this.loading && !this.error && !this.paired()
           ? html`
               <div class="ledger-toolbar">
                 <span>${i18n.t("transactionCount", { count: this.totalRecords })}</span>

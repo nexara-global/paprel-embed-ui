@@ -4,6 +4,7 @@ export const PAPREL_EVENTS = {
   viewChange: "paprel:view-change",
   resourceOpen: "paprel:resource-open",
   operationSuccess: "paprel:operation-success",
+  createRecordRequested: "paprel:create-record-requested",
 } as const;
 
 export type PaprelViewChangeReason =
@@ -51,6 +52,25 @@ export interface PaprelOperationSuccessDetail {
   resource?: { type: string; id?: string };
 }
 
+/** A bank line the user wants a new record for; the host opens its own form. */
+export interface PaprelCreateRecordRequestedDetail {
+  version: typeof PAPREL_EVENT_VERSION;
+  source: PaprelEventSource;
+  /** invoice_payment, bill_payment, credit_note_refund, expense or journal_entry. */
+  recordType: string;
+  bankAccountId?: string;
+  transaction: {
+    id: string;
+    date?: string;
+    /** Signed decimal string: negative for money out. */
+    amount?: string;
+    currency?: string | null;
+    description?: string;
+    payee?: string | null;
+    reference?: string | null;
+  };
+}
+
 export function dispatchPaprelViewChange(
   target: EventTarget,
   detail: Omit<PaprelViewChangeDetail, "version">,
@@ -91,8 +111,22 @@ export function dispatchPaprelOperationSuccess(
   );
 }
 
+export function dispatchPaprelCreateRecordRequested(
+  target: EventTarget,
+  detail: Omit<PaprelCreateRecordRequestedDetail, "version">,
+): boolean {
+  return target.dispatchEvent(
+    new CustomEvent<PaprelCreateRecordRequestedDetail>(PAPREL_EVENTS.createRecordRequested, {
+      bubbles: true,
+      composed: true,
+      detail: { version: PAPREL_EVENT_VERSION, ...detail },
+    }),
+  );
+}
+
 declare global {
   interface HTMLElementEventMap {
+    "paprel:create-record-requested": CustomEvent<PaprelCreateRecordRequestedDetail>;
     "paprel:resource-open": CustomEvent<PaprelResourceOpenDetail>;
     "paprel:view-change": CustomEvent<PaprelViewChangeDetail>;
     "paprel:operation-success": CustomEvent<PaprelOperationSuccessDetail>;

@@ -78,6 +78,8 @@ export class PaprelTransactionMatchSheet extends LitElement {
   ];
 
   @property({ type: String, attribute: "transaction-id" }) transactionId = "";
+  /** The record the queue proposed, listed first so the review starts on it. */
+  @property({ type: String, attribute: "candidate-id" }) candidateId = "";
   @state() private loading = true;
   @state() private confirming = false;
   @state() private error = "";
@@ -90,7 +92,8 @@ export class PaprelTransactionMatchSheet extends LitElement {
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.offLocaleChange = onEmbedLocaleChange(() => this.requestUpdate());
-    if (this.transactionId) await this.load();
+    // The first update loads; this only covers re-attaching an element that already rendered.
+    if (this.hasUpdated && this.transactionId) await this.load();
   }
 
   disconnectedCallback(): void {
@@ -115,17 +118,19 @@ export class PaprelTransactionMatchSheet extends LitElement {
       this.transaction = detail;
       let rows = detail.matches ?? [];
       if (!rows.length && detail.banking_account_id) {
+        // The detail carries no candidates; the list does, so ask for this one line by id.
         const list = await getEmbedClient().transactions.list({
           account: detail.banking_account_id,
-          posted: false,
-          excluded: false,
+          ids: [this.transactionId],
           page: 1,
-          pageSize: 100,
+          pageSize: 1,
         });
-        const hit = list.transactions.find((row) => row.id === this.transactionId);
-        rows = hit?.matches ?? [];
+        rows = list.transactions[0]?.matches ?? [];
       }
-      this.matchRows = rows;
+      const first = this.candidateId;
+      this.matchRows = first
+        ? [...rows.filter((row) => row.entity_id === first), ...rows.filter((row) => row.entity_id !== first)]
+        : rows;
     } catch (err) {
       this.error = err instanceof Error ? err.message : "Failed to load matches";
       this.transaction = null;
@@ -220,7 +225,7 @@ export class PaprelTransactionMatchSheet extends LitElement {
               ${match.score || match.confidence_tier
                 ? html`<div class="match-score">
                     ${match.confidence_tier ? html`${match.confidence_tier}` : null}
-                    ${match.score ? html`${match.confidence_tier ? " · " : ""}${i18n.t("matchScore", { score: match.score })}` : null}
+                    ${match.score ? html`${match.confidence_tier ? " · " : ""}${i18n.t("matchScore", { score: Math.round(Number(match.score)) })}` : null}
                   </div>`
                 : null}
               <div class="ledger-actions" style="margin-top: 0.75rem">
