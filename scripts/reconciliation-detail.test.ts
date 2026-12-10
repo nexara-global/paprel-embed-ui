@@ -222,8 +222,8 @@ describe("reconciliation detail", () => {
   });
 });
 
-const readyRow = (target: string) => ({
-  id: "line-r",
+const readyRow = (target: string, id = "line-r") => ({
+  id,
   date: "2026-11-03",
   currency: "USD",
   amount: "120.00",
@@ -401,6 +401,49 @@ describe("transaction inbox", () => {
       else assert.equal(rowsOf(el).length, 0, "a failed reconcile re-reads the page");
     });
   }
+
+  it("starts no other reconcile until a failed one's recovery re-read finishes", async () => {
+    transactions = [readyRow("INV-A", "line-a"), readyRow("INV-B", "line-b")];
+    const { el, apply, pairs } = await mountQueue();
+    const goFor = (id: string) =>
+      [...pairs().shadowRoot!.querySelectorAll("button.go")][rowsOf(el).length === 2 ? (id === "line-a" ? 0 : 1) : 0] as HTMLButtonElement;
+    const reconcileCalls = () => calls.filter((c) => c.url.pathname.endsWith("/reconcile-suggested")).length;
+
+    rulesPending = 1;
+    apply().click();
+    await settle();
+    holdReconcile = true;
+    reconcileError = "SUGGESTION_STALE";
+    goFor("line-a").click();
+    await settle();
+    transactions = [readyRow("INV-B", "line-b")];
+    rulesPending = 0;
+    await afterWatchTick(); // drops A from the list; A stays on screen, unanswered
+
+    holdReconcile = false;
+    holdNextList = true; // A's recovery re-read answers late
+    releaseReconcile?.(); // A fails
+    await settle();
+    reconcileError = null;
+    const before = reconcileCalls();
+    pairs().dispatchEvent(new CustomEvent("pair-reconcile", { detail: { row: readyRow("INV-B", "line-b"), proposal: {} } }));
+    await settle();
+    assert.equal(reconcileCalls(), before, "B waits while A's recovery runs");
+
+    releaseHeldList?.();
+    await settle();
+    await pairs().updateComplete;
+    assert.deepEqual(rowsOf(el), ["INV-B"], "the recovery re-read drops A");
+    holdReconcile = true;
+    const b = goFor("line-b");
+    b.click();
+    await settle();
+    pairs().dispatchEvent(new CustomEvent("pair-reconcile", { detail: { row: readyRow("INV-B", "line-b"), proposal: {} } }));
+    await settle();
+    assert.equal(reconcileCalls(), before + 1, "one request for B");
+    releaseReconcile?.();
+    await settle();
+  });
 
   it("clears the cooldown note at expiry after a locale change", async () => {
     const { setEmbedLocale } = await import("../packages/accounting/dist/index.js");

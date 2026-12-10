@@ -227,7 +227,7 @@ export class PaprelTransactionInbox extends LitElement {
    * `inPlace` re-reads the page behind the rows on screen, as the web app does after a rule run:
    * no loading state, and rows reconciled here keep their place and their Undo.
    */
-  private async load({ inPlace = false }: { inPlace?: boolean } = {}): Promise<void> {
+  private async load({ inPlace = false, drop = "" }: { inPlace?: boolean; drop?: string } = {}): Promise<void> {
     const seq = ++this.loadSeq;
     if (!inPlace) {
       this.loading = true;
@@ -252,7 +252,7 @@ export class PaprelTransactionInbox extends LitElement {
       });
       // An older request answering late would put back rows a rule run has replaced.
       if (seq !== this.loadSeq) return;
-      this.rows = inPlace ? this.keepSettledRows(result.transactions) : result.transactions;
+      this.rows = inPlace ? this.keepSettledRows(result.transactions, drop) : result.transactions;
       this.matchCounts = result.matchCounts ?? null;
       if (this.inbox === "uncategorized") void this.loadRulesStatus();
       if (!inPlace) this.done = {};
@@ -276,14 +276,14 @@ export class PaprelTransactionInbox extends LitElement {
    * Rows reconciled on this screen no longer list as waiting; they stay where they were, with Undo.
    * So does the row whose reconcile is still awaiting its answer: the answer decides what it shows.
    */
-  private keepSettledRows(fresh: BankingTransaction[]): BankingTransaction[] {
+  private keepSettledRows(fresh: BankingTransaction[], drop = ""): BankingTransaction[] {
     const freshById = new Map(fresh.map((row) => [row.id, row]));
     const shown = new Set(this.rows.map((row) => row.id));
     const merged: BankingTransaction[] = [];
     for (const row of this.rows) {
       if (this.done[row.id]) merged.push(row);
       else if (freshById.has(row.id)) merged.push(freshById.get(row.id)!);
-      else if (row.id === this.busyId) {
+      else if (row.id === this.busyId && row.id !== drop) {
         this.keptBusyId = row.id;
         merged.push(row);
       }
@@ -359,17 +359,18 @@ export class PaprelTransactionInbox extends LitElement {
       this.actionError = this.errorText(err);
       await this.settleKeptRow(row.id);
     } finally {
-      this.busyId = "";
+      // Only the guard this handler set: another row's reconcile may own it by now.
+      if (this.busyId === row.id) this.busyId = "";
       if (this.keptBusyId === row.id) this.keptBusyId = "";
     }
   }
 
   // A failed reconcile on a row the list had already dropped: read the page again to show its state.
+  // The busy guard stays on until this finishes, so no other reconcile starts meanwhile.
   private async settleKeptRow(id: string): Promise<void> {
     if (this.keptBusyId !== id) return;
     this.keptBusyId = "";
-    this.busyId = "";
-    await this.load({ inPlace: true });
+    await this.load({ inPlace: true, drop: id });
   }
 
   private async undoPair(event: CustomEvent<{ row: BankingTransaction }>): Promise<void> {
