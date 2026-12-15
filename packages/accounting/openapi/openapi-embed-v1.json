@@ -4735,7 +4735,7 @@
           "Accounting / Journals"
         ],
         "summary": "Void Journal Entries (Batch)",
-        "description": "Voids one or more journal entries. Marks them inactive, reverses their financial impact, and preserves the audit trail. Per-item outcomes (`success` / `error`) are returned in a 200 body: already-voided, locked, reconciled, not-found, and not-current do not abort the rest of the batch. Only an unexpected 5xx fails the request.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:journal-add, accounting:journal-edit, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
+        "description": "Voids one or more journal entries. Marks them inactive, reverses their financial impact, and preserves the audit trail. Per-item outcomes (`success` / `error`) are returned in a 200 body: already-voided, locked, reconciled, not-found, and not-current do not abort the rest of the batch. A journal a bank transaction is matched to returns `JOURNAL_RECONCILED` until the match is reverted. Only an unexpected 5xx fails the request.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:journal-add, accounting:journal-edit, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
         "operationId": "void_journal",
         "parameters": [
           {
@@ -5266,42 +5266,6 @@
             }
           },
           {
-            "name": "excluded",
-            "in": "query",
-            "description": "`true` returns ignored transactions instead of active ones.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
-            "name": "posted",
-            "in": "query",
-            "description": "`true` returns transactions with at least part of their amount allocated; `false` returns transactions with an unallocated balance. Omitted (with `reconciled` omitted) behaves as `false`.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
-            "name": "reconciled",
-            "in": "query",
-            "description": "`true` for reconciled transactions only, `false` for unreconciled only.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
             "name": "page",
             "in": "query",
             "description": "1-based page number. Omitted or 0 means page 1.",
@@ -5327,18 +5291,6 @@
               ],
               "format": "int64",
               "minimum": 0
-            }
-          },
-          {
-            "name": "reference",
-            "in": "query",
-            "description": "Exact reference to match.",
-            "required": false,
-            "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           {
@@ -7085,7 +7037,7 @@
             "description": "Transaction or Target Entity not found"
           },
           "409": {
-            "description": "Idempotency key reused with a different body (`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`), a retry with a changed allocation, the document already has a payment on the transaction (`DOCUMENT_ALREADY_ON_BANK_LINE`), or the transaction is in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`)"
+            "description": "Idempotency key reused with a different body (`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`), a retry with a changed allocation, the document already has a payment on the transaction (`DOCUMENT_ALREADY_ON_BANK_LINE`), the transaction is in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`), the journal is a draft, voided or replaced (`JOURNAL_NOT_MATCHABLE`), or an expense is matched with a transaction on another account than the one it was paid from (`EXPENSE_NOT_PAID_FROM_BANK_ACCOUNT`)"
           },
           "500": {
             "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
@@ -7541,7 +7493,7 @@
             "description": "Transaction or record not found (`PAYMENT_NOT_FOUND` for a payment)"
           },
           "409": {
-            "description": "Transaction already signed off, payment not on the account or of another amount, payment or document already on the transaction, or key reused with a different body"
+            "description": "Transaction already signed off, payment not on the account or of another amount, payment or document already on the transaction, journal a draft, voided or replaced (`JOURNAL_NOT_MATCHABLE`), an expense on another account than the one it was paid from (`EXPENSE_NOT_PAID_FROM_BANK_ACCOUNT`), or key reused with a different body"
           },
           "500": {
             "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
@@ -9231,6 +9183,13 @@
           "ending_balance": {
             "type": "string",
             "description": "Balance at the end of the range, as a decimal string."
+          },
+          "opening_balance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Balance before the period: all earlier postings for balance sheet accounts, postings\nsince the start of the fiscal year for revenue and expense accounts. Zero with a\n`dimension_filter`."
           },
           "total_credit_bcy": {
             "type": "string",
@@ -15555,13 +15514,6 @@
             ],
             "description": "Account classification: `asset`, `liability`, `equity`, `revenue` or `expense`."
           },
-          "balance": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Decimal string in the record's currency."
-          },
           "credit": {
             "type": [
               "string",
@@ -15939,13 +15891,16 @@
             "description": "Deprecated and ignored."
           },
           "selection": {
-            "type": "string"
+            "type": "string",
+            "description": "Direction of the lines: `deposit` (money in) or `withdrawal` (money out).",
+            "example": "deposit"
           },
           "transactions": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Ids of the bank lines to match as one group."
           }
         }
       },
@@ -16943,7 +16898,9 @@
         ],
         "properties": {
           "entity": {
-            "type": "string"
+            "type": "string",
+            "description": "Type of the document being settled: `invoice`, `bill` or `credit-note`.",
+            "example": "invoice"
           },
           "entity_id": {
             "type": "string"
@@ -17021,7 +16978,7 @@
           },
           "estimated": {
             "type": "boolean",
-            "description": "FX estimate only; confirmation is established by the two explicit amounts."
+            "description": "True when the bank and document currencies differ, so the document amount is an FX\nestimate; confirmation is established by the two explicit amounts."
           },
           "mapping": {
             "$ref": "#/components/schemas/TransactionMappingModel"

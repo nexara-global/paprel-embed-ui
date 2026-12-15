@@ -5108,7 +5108,7 @@
           "Accounting / Journals"
         ],
         "summary": "Void Journal Entries (Batch)",
-        "description": "Voids one or more journal entries. Marks them inactive, reverses their financial impact, and preserves the audit trail. Per-item outcomes (`success` / `error`) are returned in a 200 body: already-voided, locked, reconciled, not-found, and not-current do not abort the rest of the batch. Only an unexpected 5xx fails the request.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:journal-add, accounting:journal-edit, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
+        "description": "Voids one or more journal entries. Marks them inactive, reverses their financial impact, and preserves the audit trail. Per-item outcomes (`success` / `error`) are returned in a 200 body: already-voided, locked, reconciled, not-found, and not-current do not abort the rest of the batch. A journal a bank transaction is matched to returns `JOURNAL_RECONCILED` until the match is reverted. Only an unexpected 5xx fails the request.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:journal-add, accounting:journal-edit, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
         "operationId": "void_journal",
         "parameters": [
           {
@@ -5791,42 +5791,6 @@
             }
           },
           {
-            "name": "excluded",
-            "in": "query",
-            "description": "`true` returns ignored transactions instead of active ones.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
-            "name": "posted",
-            "in": "query",
-            "description": "`true` returns transactions with at least part of their amount allocated; `false` returns transactions with an unallocated balance. Omitted (with `reconciled` omitted) behaves as `false`.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
-            "name": "reconciled",
-            "in": "query",
-            "description": "`true` for reconciled transactions only, `false` for unreconciled only.",
-            "required": false,
-            "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            }
-          },
-          {
             "name": "page",
             "in": "query",
             "description": "1-based page number. Omitted or 0 means page 1.",
@@ -5852,18 +5816,6 @@
               ],
               "format": "int64",
               "minimum": 0
-            }
-          },
-          {
-            "name": "reference",
-            "in": "query",
-            "description": "Exact reference to match.",
-            "required": false,
-            "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           {
@@ -8877,6 +8829,129 @@
         }
       }
     },
+    "/v1/accounting/transactions/code-to-category": {
+      "post": {
+        "tags": [
+          "Accounting / Transactions"
+        ],
+        "summary": "Code Bank Transaction to Category",
+        "description": "Records a bank transaction that has no source record, such as a bank fee or interest, against a category account from the chart of accounts. Posts a journal dated on the transaction, in its currency, for the transaction's whole remaining balance: money out debits the category account and credits the bank account, money in the reverse. A foreign-currency transaction posts at the company exchange rate for its date, either a custom rate covering the date or a provider rate quoted on that date in the company's time zone. The transaction is then reconciled against that journal. Both happen or neither does. Undoing it takes `POST /v1/accounting/transactions/revert` and voiding the journal. Besides a bank transaction permission, the caller needs `accounting:journal-add`. Optional Idempotency-Key as on `/reconcile`.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:banking-transaction-add, accounting:banking-transaction-edit, accounting:banking-transaction-category, accounting:banking-transaction-reconcile, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
+        "operationId": "code_to_category",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable client request identity; reuse only for identical retries",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PartnerDomain"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeToCategoryFormModel"
+              },
+              "example": {
+                "category_account_id": "019a3c1f-1d4e-7a90-8b3c-5e6f7a8b9c10",
+                "description": "Monthly account fee",
+                "transaction_id": "019a3c1e-7b2d-7c41-9e0a-3f5d2b8c1a01"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Journal posted and transaction reconciled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeToCategoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, the category is the transaction's own bank account (`CATEGORY_IS_BANK_ACCOUNT`), the category account does not exist or is a receivable or payable control account, the contact does not exist (`CONTACT_NOT_FOUND`), or the transaction's date is locked (`ERR_GOV_HARD_LOCK_ACTIVE` / `ERR_GOV_SOFT_LOCK_ACTIVE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: Bearer token missing, invalid or expired. A token the gateway cannot verify is rejected with an empty body; other rejections return an error such as `AUTHENTICATION_REQUIRED` or `INVALID_JWT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserErrorModel"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks `accounting:journal-add` (`ACCESS_DENIED`)"
+          },
+          "404": {
+            "description": "Transaction not found (`BANK_TRANSACTION_NOT_FOUND`)"
+          },
+          "409": {
+            "description": "Transaction excluded, removed by the bank feed or already reconciled (`BANK_TRANSACTION_UNAVAILABLE`), in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`), no custom rate covering its date or provider rate quoted on that date in the company's time zone for a foreign-currency transaction (`EXCHANGE_RATE_UNAVAILABLE`), or the key was reused with a different body"
+          },
+          "500": {
+            "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-api-gateway-auth": {
+          "bearer": true,
+          "scopes": [
+            "accounting:banking-transaction-add",
+            "accounting:banking-transaction-edit",
+            "accounting:banking-transaction-category",
+            "accounting:banking-transaction-reconcile",
+            "role:admin"
+          ],
+          "scopes_matcher": "any"
+        }
+      }
+    },
     "/v1/accounting/transactions/confirm-match": {
       "post": {
         "tags": [
@@ -8965,7 +9040,259 @@
             "description": "Transaction or Target Entity not found"
           },
           "409": {
-            "description": "Idempotency key reused with a different body (`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`), a retry with a changed allocation, the document already has a payment on the transaction (`DOCUMENT_ALREADY_ON_BANK_LINE`), or the transaction is in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`)"
+            "description": "Idempotency key reused with a different body (`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`), a retry with a changed allocation, the document already has a payment on the transaction (`DOCUMENT_ALREADY_ON_BANK_LINE`), the transaction is in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`), the journal is a draft, voided or replaced (`JOURNAL_NOT_MATCHABLE`), or an expense is matched with a transaction on another account than the one it was paid from (`EXPENSE_NOT_PAID_FROM_BANK_ACCOUNT`)"
+          },
+          "500": {
+            "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-api-gateway-auth": {
+          "bearer": true,
+          "scopes": [
+            "accounting:banking-transaction-add",
+            "accounting:banking-transaction-edit",
+            "accounting:banking-transaction-category",
+            "accounting:banking-transaction-reconcile",
+            "role:admin"
+          ],
+          "scopes_matcher": "any"
+        }
+      }
+    },
+    "/v1/accounting/transactions/create-and-match": {
+      "post": {
+        "tags": [
+          "Accounting / Transactions"
+        ],
+        "summary": "Create Record and Match Bank Transaction",
+        "description": "Creates an invoice, bill, credit note or expense from one bank transaction and settles the transaction with it. `record_type` selects the record; `record` is the form its create endpoint takes. An invoice takes a money-in transaction; a bill, credit note or expense a money-out one. A document is issued through the company's workflow, which must move it from draft to its issued status and post it (no email is sent), then its payment or refund is recorded on the transaction. An expense takes the transaction's bank account as `paid_account_id`, its currency, and its date unless `expense_date` is given; it posts at the company exchange rate for the expense date, is submitted and approved, and is linked to the transaction. Everything happens or nothing does. `allocation` follows `confirm-match`: amounts are explicit and never recalculated; they may be left out only when the record is in the transaction's currency and there is no fee, and then the transaction's open amount is taken, up to the record's total. An expense's allocation takes only `amount` and `notes`. Get the amounts to send from `POST /v1/accounting/transactions/create-and-match/preview`. Undoing the match takes `POST /v1/accounting/transactions/revert`; the record stays issued or approved. Besides a bank transaction permission, the caller needs the record's add permission, and `expense:approve` for an expense. Optional Idempotency-Key as on `/reconcile`: an identical retry returns the recorded result; without the key a retry may create a second record.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:banking-transaction-add, accounting:banking-transaction-edit, accounting:banking-transaction-category, accounting:banking-transaction-reconcile, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
+        "operationId": "create_and_match",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable client request identity; reuse only for identical retries",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "$ref": "#/components/parameters/PartnerDomain"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAndMatchForm"
+              },
+              "example": {
+                "allocation": {
+                  "amount": "120.00"
+                },
+                "record": {
+                  "currency": "USD",
+                  "document_due_date": "2026-12-14",
+                  "document_issue_date": "2026-12-14",
+                  "items": [],
+                  "people_id": "019a3c1f-1d4e-7a90-8b3c-5e6f7a8b9c10"
+                },
+                "record_type": "bill",
+                "transaction_id": "019a3c1e-7b2d-7c41-9e0a-3f5d2b8c1a01"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Record created and transaction settled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAndMatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid record (`VALIDATION_FAILED` with the record's field errors) or allocation; wrong transaction direction (`DEPOSIT_TRANSACTION_REQUIRED` / `WITHDRAWAL_TRANSACTION_REQUIRED`); `record.transaction_id` names another transaction (`TRANSACTION_ID_MISMATCH`); a recurring record (`RECURRING_NOT_ALLOWED`); amounts required for another currency or a fee (`ALLOCATION_REQUIRED`); an allocation field an expense does not take (`ALLOCATION_FIELD_NOT_ALLOWED`); an expense paid from another account (`PAID_ACCOUNT_NOT_BANK_ACCOUNT`) or in another currency (`EXPENSE_CURRENCY_NOT_BANK_CURRENCY`); or a locked date (`ERR_GOV_HARD_LOCK_ACTIVE` / `ERR_GOV_SOFT_LOCK_ACTIVE`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: Bearer token missing, invalid or expired. A token the gateway cannot verify is rejected with an empty body; other rejections return an error such as `AUTHENTICATION_REQUIRED` or `INVALID_JWT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserErrorModel"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the record's permission (`ACCESS_DENIED`, `details.permission`)"
+          },
+          "404": {
+            "description": "Transaction not found (`BANK_TRANSACTION_NOT_FOUND`)"
+          },
+          "409": {
+            "description": "Transaction excluded, removed by the bank feed or fully reconciled (`BANK_TRANSACTION_UNAVAILABLE`), in a completed statement reconciliation (`STATEMENT_RECONCILED`) or a signed-off period (`STATEMENT_PERIOD_SIGNED_OFF`); the workflow cannot issue and post the document from draft (`DOCUMENT_NOT_ISSUABLE`); the expense could not be submitted or approved (`EXPENSE_TRANSITION_FAILED`); the company rate for the expense date differs from `record.exchange_rate` (`EXCHANGE_RATE_CHANGED`, `details.exchange_rate`) or is missing (`EXCHANGE_RATE_UNAVAILABLE`); or the key was reused with a different body (`IDEMPOTENCY_KEY_PAYLOAD_CONFLICT`)"
+          },
+          "500": {
+            "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-api-gateway-auth": {
+          "bearer": true,
+          "scopes": [
+            "accounting:banking-transaction-add",
+            "accounting:banking-transaction-edit",
+            "accounting:banking-transaction-category",
+            "accounting:banking-transaction-reconcile",
+            "role:admin"
+          ],
+          "scopes_matcher": "any"
+        }
+      }
+    },
+    "/v1/accounting/transactions/create-and-match/preview": {
+      "post": {
+        "tags": [
+          "Accounting / Transactions"
+        ],
+        "summary": "Preview Create Record and Match",
+        "description": "Returns what `create-and-match` would settle for the same request, without saving anything: the record's total and what stays open, the bank and record amounts, fee, exchange rate and realised FX, and for an expense the rate it posts at. Send back what it settled. For an invoice, bill or credit note: `row.mapping.amount`, `row.mapping.original_amount` and `row.mapping.bank_charge` as `allocation.amount`, `allocation.original_amount` and `allocation.bank_charge`, and `record_exchange_rate` as `record.document_exchange_rate`. For an expense: `row.mapping.amount` as `allocation.amount` (with optional `allocation.notes`) and `record_exchange_rate` as `record.exchange_rate`; an expense allocation with `original_amount`, `bank_charge` or `exchange_rate` is refused (`ALLOCATION_FIELD_NOT_ALLOWED`). Takes the same permissions as `create-and-match`.\n\nThe API Gateway requires a bearer access token. Required permissions (any): accounting:banking-transaction-add, accounting:banking-transaction-edit, accounting:banking-transaction-category, accounting:banking-transaction-reconcile, role:admin. Audience and session binding checks also apply. A browser session route is not automatically available to partner credentials.",
+        "operationId": "create_and_match_preview",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PartnerDomain"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAndMatchForm"
+              },
+              "example": {
+                "allocation": {
+                  "amount": "120.00"
+                },
+                "record": {
+                  "currency": "USD",
+                  "document_due_date": "2026-12-14",
+                  "document_issue_date": "2026-12-14",
+                  "items": [],
+                  "people_id": "019a3c1f-1d4e-7a90-8b3c-5e6f7a8b9c10"
+                },
+                "record_type": "bill",
+                "transaction_id": "019a3c1e-7b2d-7c41-9e0a-3f5d2b8c1a01"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settlement preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateAndMatchPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "As on `create-and-match`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ValidationErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UserErrorModel"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized: Bearer token missing, invalid or expired. A token the gateway cannot verify is rejected with an empty body; other rejections return an error such as `AUTHENTICATION_REQUIRED` or `INVALID_JWT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserErrorModel"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the record's permission (`ACCESS_DENIED`, `details.permission`)"
+          },
+          "404": {
+            "description": "Transaction not found (`BANK_TRANSACTION_NOT_FOUND`)"
+          },
+          "409": {
+            "description": "Transaction unavailable (`BANK_TRANSACTION_UNAVAILABLE`) or no company rate for the expense date (`EXCHANGE_RATE_UNAVAILABLE`)"
           },
           "500": {
             "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
@@ -9421,7 +9748,7 @@
             "description": "Transaction or record not found (`PAYMENT_NOT_FOUND` for a payment)"
           },
           "409": {
-            "description": "Transaction already signed off, payment not on the account or of another amount, payment or document already on the transaction, or key reused with a different body"
+            "description": "Transaction already signed off, payment not on the account or of another amount, payment or document already on the transaction, journal a draft, voided or replaced (`JOURNAL_NOT_MATCHABLE`), an expense on another account than the one it was paid from (`EXPENSE_NOT_PAID_FROM_BANK_ACCOUNT`), or key reused with a different body"
           },
           "500": {
             "description": "Internal Server Error: An unexpected error occurred on the server. The body is either the JSON string `INTERNAL_SERVER_ERROR` or the standard `{\"error\": {code, message}}` envelope, depending on the route.",
@@ -10732,14 +11059,15 @@
           {
             "name": "module",
             "in": "query",
-            "description": "Module identifier, as returned by the activity list.",
+            "description": "Numeric module id, as returned by the activity list: for example `1` invoice, `4` credit note, `7` client, `9` item, `11` tax, `12` expense, `17` vendor, `18` bill or `19` accounting.",
             "required": false,
             "schema": {
               "type": [
                 "string",
                 "null"
               ]
-            }
+            },
+            "example": "1"
           },
           {
             "name": "page_size",
@@ -35018,7 +35346,7 @@
           {
             "name": "aging_by",
             "in": "query",
-            "description": "Age by `due_date`; other values use the document issue date.",
+            "description": "Age by `due_date`; other values use the document issue date. Aged by due date, documents\nnot yet due on the as-of date are reported in the `current` bucket.",
             "required": false,
             "schema": {
               "type": [
@@ -40822,6 +41150,13 @@
             "type": "string",
             "description": "Balance at the end of the range, as a decimal string."
           },
+          "opening_balance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Balance before the period: all earlier postings for balance sheet accounts, postings\nsince the start of the fiscal year for revenue and expense accounts. Zero with a\n`dimension_filter`."
+          },
           "total_credit_bcy": {
             "type": "string",
             "description": "Total credits in the company base currency, as a decimal string."
@@ -40873,6 +41208,13 @@
               "string",
               "null"
             ]
+          },
+          "bucket_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Open balance not yet due (aged by due date only)."
           },
           "total": {
             "type": [
@@ -42630,6 +42972,40 @@
           }
         }
       },
+      "CodeToCategoryResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "transaction_id",
+              "journal_id",
+              "journal_number",
+              "amount",
+              "currency"
+            ],
+            "properties": {
+              "amount": {
+                "type": "string",
+                "description": "The amount coded, in the transaction's currency: its whole remaining balance."
+              },
+              "currency": {
+                "type": "string"
+              },
+              "journal_id": {
+                "type": "string",
+                "description": "The posted journal that records the transaction, by anchor id."
+              },
+              "journal_number": {
+                "type": "string"
+              },
+              "transaction_id": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
       "CompanyFxRateDeleteResponse": {
         "type": "object",
         "properties": {
@@ -42986,6 +43362,119 @@
             "properties": {
               "reviewed": {
                 "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "CreateAndMatchPreviewResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "The settlement an unsaved record would make with the bank transaction. Nothing is saved.",
+            "required": [
+              "transaction_id",
+              "record_type",
+              "base_currency",
+              "record_currency",
+              "record_total",
+              "record_remaining",
+              "row"
+            ],
+            "properties": {
+              "base_currency": {
+                "type": "string"
+              },
+              "record_currency": {
+                "type": "string"
+              },
+              "record_exchange_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The rate the record is posted at, record currency to base currency. Send it back on the\nrecord to post at this rate."
+              },
+              "record_remaining": {
+                "type": "string",
+                "description": "The record's balance left open after this settlement."
+              },
+              "record_total": {
+                "type": "string",
+                "description": "The record's total, in its currency."
+              },
+              "record_type": {
+                "type": "string"
+              },
+              "row": {
+                "$ref": "#/components/schemas/SettlementPreviewRow",
+                "description": "The allocation to send to `create-and-match`: `mapping.amount` and\n`mapping.original_amount` with the fee and rate."
+              },
+              "transaction_id": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "CreateAndMatchResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "transaction_id",
+              "record_type",
+              "record_id",
+              "record_number",
+              "amount",
+              "currency",
+              "original_amount",
+              "original_currency",
+              "record_remaining",
+              "transaction_remaining",
+              "transaction_status"
+            ],
+            "properties": {
+              "amount": {
+                "type": "string",
+                "description": "Amount taken from the bank transaction, in its currency."
+              },
+              "currency": {
+                "type": "string"
+              },
+              "original_amount": {
+                "type": "string",
+                "description": "Amount settled on the record, in its currency."
+              },
+              "original_currency": {
+                "type": "string"
+              },
+              "record_id": {
+                "type": "string",
+                "description": "The record's id: the anchor id for a document."
+              },
+              "record_number": {
+                "type": "string"
+              },
+              "record_remaining": {
+                "type": "string",
+                "description": "The record's balance left open. For an expense, the part not yet linked to a bank\ntransaction; the expense itself is posted in full."
+              },
+              "record_type": {
+                "type": "string",
+                "description": "`invoice`, `bill`, `credit-note` or `expense`."
+              },
+              "transaction_id": {
+                "type": "string"
+              },
+              "transaction_remaining": {
+                "type": "string",
+                "description": "The bank transaction's amount left to reconcile."
+              },
+              "transaction_status": {
+                "$ref": "#/components/schemas/BankLineStatus"
               }
             }
           }
@@ -50720,6 +51209,57 @@
           "entered"
         ]
       },
+      "CodeToCategoryFormModel": {
+        "type": "object",
+        "description": "Codes one bank transaction that has no source record, such as a bank fee or interest, to a\ncategory account.",
+        "required": [
+          "transaction_id",
+          "category_account_id",
+          "description"
+        ],
+        "properties": {
+          "category_account_id": {
+            "type": "string",
+            "description": "Account from the chart of accounts that takes the other side of the entry, for example\nBank Charges. Not the transaction's own bank account."
+          },
+          "contact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client or vendor the transaction relates to."
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the journal that records the transaction."
+          },
+          "dimension_values": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DimensionValueRef"
+            },
+            "description": "Dimension values for the category account's line, as on a journal line."
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Your reference for the journal."
+          },
+          "transaction_id": {
+            "type": "string"
+          }
+        },
+        "example": {
+          "category_account_id": "019a3c1f-1d4e-7a90-8b3c-5e6f7a8b9c10",
+          "description": "Monthly account fee",
+          "transaction_id": "019a3c1e-7b2d-7c41-9e0a-3f5d2b8c1a01"
+        }
+      },
       "CompanyAttr": {
         "type": "object",
         "description": "A company-specific custom attribute value.",
@@ -52658,6 +53198,358 @@
             "type": "string",
             "description": "Unique among the company's ready-made fields, ignoring case. 1 to 255 characters."
           }
+        }
+      },
+      "CreateAndMatchAllocation": {
+        "type": "object",
+        "description": "How much of the bank transaction settles the record.",
+        "properties": {
+          "amount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Amount taken from the bank transaction, in its currency. Defaults to its whole open amount,\nup to the record's total, when the record is in the transaction's currency; required\notherwise."
+          },
+          "bank_charge": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fee in bank currency, included in `amount`. Not taken for an expense."
+          },
+          "exchange_rate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bank currency to company base currency; must match the bank transaction's rate. Defaults\nto it. Not taken for an expense."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original_amount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Amount settled on the record, in the record's currency. Defaults to `amount` when the\ncurrencies match; required otherwise. Not taken for an expense."
+          }
+        }
+      },
+      "CreateAndMatchDocumentForm": {
+        "type": "object",
+        "required": [
+          "transaction_id",
+          "record"
+        ],
+        "properties": {
+          "allocation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CreateAndMatchAllocation"
+              }
+            ]
+          },
+          "record": {
+            "$ref": "#/components/schemas/DocumentFormModel",
+            "description": "The document, as on its create endpoint. Its status, type and owner are set by the server."
+          },
+          "transaction_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateAndMatchExpenseForm": {
+        "type": "object",
+        "required": [
+          "transaction_id",
+          "record"
+        ],
+        "properties": {
+          "allocation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CreateAndMatchAllocation"
+              }
+            ]
+          },
+          "record": {
+            "type": "object",
+            "required": [
+              "items"
+            ],
+            "properties": {
+              "attachment": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/AttachmentModel"
+                }
+              },
+              "attribute": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/AttributeModel"
+                }
+              },
+              "currency": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "exchange_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "example": "1"
+              },
+              "expense_date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "example": "2026-04-15"
+              },
+              "expense_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Calculate only: the saved expense this form edits, so the preview\nkeeps the rates that expense charged, as saving it would. Ignored on\ncreate and update, which take it from the path."
+              },
+              "invoice_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "is_billable": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "is_itemize": {
+                "type": "boolean"
+              },
+              "is_recurring": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "is_tax_inclusive": {
+                "type": "boolean"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExpenseItemFormModel"
+                },
+                "minItems": 1
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "paid_account_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "example": "019dbf14-7e76-7852-babb-4c311341af24"
+              },
+              "people_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recalculate_taxes": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Re-resolve every tax from the rate history for the expense date. By\ndefault a saved expense keeps the rates it was saved with until its\ndate changes or a tax is added."
+              },
+              "recurring_end_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recurring_frequency": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "recurring_start_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reference_number": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "transaction_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "vendor_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "transaction_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateAndMatchForm": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateAndMatchDocumentForm",
+                "description": "A money-in transaction; the invoice is issued and the payment received."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "record_type"
+                ],
+                "properties": {
+                  "record_type": {
+                    "type": "string",
+                    "enum": [
+                      "invoice"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "A money-in transaction; the invoice is issued and the payment received."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateAndMatchDocumentForm",
+                "description": "A money-out transaction; the bill is issued and paid."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "record_type"
+                ],
+                "properties": {
+                  "record_type": {
+                    "type": "string",
+                    "enum": [
+                      "bill"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "A money-out transaction; the bill is issued and paid."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateAndMatchDocumentForm",
+                "description": "A money-out transaction; the credit note is issued and refunded."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "record_type"
+                ],
+                "properties": {
+                  "record_type": {
+                    "type": "string",
+                    "enum": [
+                      "credit-note"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "A money-out transaction; the credit note is issued and refunded."
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreateAndMatchExpenseForm",
+                "description": "A money-out transaction; the expense is submitted, approved and linked."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "record_type"
+                ],
+                "properties": {
+                  "record_type": {
+                    "type": "string",
+                    "enum": [
+                      "expense"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "A money-out transaction; the expense is submitted, approved and linked."
+          }
+        ],
+        "description": "Creates a record from one bank transaction and settles the transaction with it. `record_type`\nselects the record and its form.",
+        "example": {
+          "allocation": {
+            "amount": "120.00"
+          },
+          "record": {
+            "currency": "USD",
+            "document_due_date": "2026-12-14",
+            "document_issue_date": "2026-12-14",
+            "items": [],
+            "people_id": "019a3c1f-1d4e-7a90-8b3c-5e6f7a8b9c10"
+          },
+          "record_type": "bill",
+          "transaction_id": "019a3c1e-7b2d-7c41-9e0a-3f5d2b8c1a01"
         }
       },
       "CreateDimensionRequest": {
@@ -59848,13 +60740,6 @@
             ],
             "description": "Account classification: `asset`, `liability`, `equity`, `revenue` or `expense`."
           },
-          "balance": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Decimal string in the record's currency."
-          },
           "credit": {
             "type": [
               "string",
@@ -60380,13 +61265,16 @@
             "description": "Deprecated and ignored."
           },
           "selection": {
-            "type": "string"
+            "type": "string",
+            "description": "Direction of the lines: `deposit` (money in) or `withdrawal` (money out).",
+            "example": "deposit"
           },
           "transactions": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Ids of the bank lines to match as one group."
           }
         }
       },
@@ -64970,7 +65858,9 @@
         ],
         "properties": {
           "entity": {
-            "type": "string"
+            "type": "string",
+            "description": "Type of the document being settled: `invoice`, `bill` or `credit-note`.",
+            "example": "invoice"
           },
           "entity_id": {
             "type": "string"
@@ -65008,7 +65898,7 @@
           },
           "estimated": {
             "type": "boolean",
-            "description": "FX estimate only; confirmation is established by the two explicit amounts."
+            "description": "True when the bank and document currencies differ, so the document amount is an FX\nestimate; confirmation is established by the two explicit amounts."
           },
           "mapping": {
             "$ref": "#/components/schemas/TransactionMappingModel"
